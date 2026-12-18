@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">XENO Sound Board</string>
+    <string name="accessibility_desc">Game-এর উপরে floating sound pad panel দেখায়। শুধু overlay shortcut-এর জন্য — কোনো auto-click, macro বা cheat automation নাই।</string>
+</resources>
