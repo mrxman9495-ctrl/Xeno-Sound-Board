@@ -53,15 +53,26 @@ class XenoAccessibilityService : AccessibilityService() {
             return
         }
         if (gameFg && !gameWasForeground) {
-            if (panel == null) {
-                panel = OverlayPanel(this) { closeEverything() }.also { it.show() }
+            // Single panel: if OverlayService is running it owns the panel;
+            // never create a second one here (v3.4 duplicate panel fix).
+            val svc = OverlayService.instance
+            if (svc != null) {
+                hidePanel()
+                svc.expandPanel()
+            } else {
+                if (panel == null) {
+                    panel = OverlayPanel(this) { closeEverything() }.also { it.show() }
+                }
+                panel?.expand()
             }
-            panel?.expand()
         } else if (!gameFg && gameWasForeground && pkg != packageName &&
             pkg != "com.android.systemui"
         ) {
             if (PadStore.boolPref(this, "stop_on_exit", true)) SoundEngine.stop()
-            if (!PadStore.boolPref(this, "pin_panel", false)) panel?.minimize()
+            if (!PadStore.boolPref(this, "pin_panel", false)) {
+                panel?.minimize()
+                OverlayService.instance?.minimizePanel()
+            }
         }
         if (pkg != "com.android.systemui") gameWasForeground = gameFg
     }

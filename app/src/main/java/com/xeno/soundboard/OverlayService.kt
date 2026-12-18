@@ -70,6 +70,12 @@ class OverlayService : Service() {
         return START_STICKY
     }
 
+    fun expandPanel() {
+        if (panel == null) panel = OverlayPanel(this) { stopPanelAndSelf() }.also { it.show() }
+        panel?.expand()
+    }
+    fun minimizePanel() { panel?.minimize() }
+
     /** Full OFF: overlay gone, sound stopped, service + notification gone. */
     fun stopPanelAndSelf() {
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}

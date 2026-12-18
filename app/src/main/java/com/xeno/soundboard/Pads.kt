@@ -112,6 +112,21 @@ object PadStore {
                 save(ctx, out)
             }
         } catch (_: Exception) {}
+        // Dedupe (v3.4): same file path, or same name+size imported twice,
+        // shows once in Home + floating grid.
+        val seen = HashSet<String>()
+        val before = out.size
+        out.removeAll { pad ->
+            val f = if (pad.path.isNotEmpty()) File(pad.path) else null
+            val key = when {
+                pad.path.isNotEmpty() && f != null && f.exists() ->
+                    pad.name.trim().lowercase() + "|" + f.length()
+                pad.path.isNotEmpty() -> "path|" + pad.path
+                else -> "id|" + pad.id
+            }
+            !seen.add(key)
+        }
+        if (out.size != before) save(ctx, out)
         return out
     }
 

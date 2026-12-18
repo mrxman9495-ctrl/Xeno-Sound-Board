@@ -45,7 +45,17 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
 
     private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
+    companion object {
+        // Single panel instance guard (v3.4): OverlayService and the
+        // Accessibility service each created their own panel, so two
+        // panels overlapped in game. Only one may exist at a time.
+        @Volatile private var active: OverlayPanel? = null
+    }
+
     fun show() {
+        val prev = active
+        if (prev != null && prev !== this) prev.hide()
+        active = this
         if (bubble != null) return
         val b = TextView(ctx).apply {
             text = "X"
@@ -365,6 +375,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         bubble?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         bubble = null
         bubbleParams = null
+        if (active === this) active = null
     }
 
     val isPanelOpen: Boolean get() = panel != null
