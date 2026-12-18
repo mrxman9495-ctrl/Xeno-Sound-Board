@@ -175,7 +175,8 @@ object RootManager {
             append("Root: OK (uid=0, permission remembered)\n")
             append("ALSA loopback (snd-aloop): ${if (alsaLoopback) "present" else "MISSING"}\n")
             append("Virtual/loopback mic input: ${if (loopbackHint) "present" else "MISSING"}\n")
-            append("remote_submix: ${if (remoteSubmix) "present (games do not select it as mic)" else "missing"}\n")
+            append("remote_submix input: ${if (remoteSubmix) "present" else "missing"}\n")
+            append("remote_submix output: ${if (remoteSubmixOutput) "present" else "missing"}\n")
             append("tinymix: ${if (tinymix) "present (bundled native arm64)" else "MISSING"}\n")
             append("XENO Virtual Mic module: ${if (moduleInstalled) "installed" else "not installed"}\n\n")
             if (compatible) {
@@ -185,7 +186,7 @@ object RootManager {
             } else {
                 append("NOT COMPATIBLE for headphone virtual-mic injection on this device yet.\nMissing requirements:\n")
                 for (m in missing) append("- $m\n")
-                if (remoteSubmix) append("\nAlternative route found: remote_submix HAL loopback is present. " +
+                if (remoteSubmix && remoteSubmixOutput) append("\nAlternative route found: remote_submix input and output endpoints are present. " +
                     "tinymix is NOT needed for this route (it is a HAL device, not a codec mixer). " +
                     "Virtual Mic Inject can try an experimental, reversible audio-policy route: " +
                     "bind-mount an edited policy (backup saved, no reboot, no flash) that points " +
