@@ -1839,6 +1839,18 @@ class MainActivity : Activity() {
         appendLog("Microphone: " + if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED) "GRANTED" else "missing - tap Microphone row")
         Thread {
+            // Safe booster: own cache trim + GC only. Never kill system/game.
+            try {
+                val freed = cacheDir.walkBottomUp().sumOf { if (it.isFile) it.length() else 0L }
+                cacheDir.deleteRecursively(); cacheDir.mkdirs()
+                System.gc()
+                appendLog("Boost: cache cleared (" + (freed / 1024) + " KB), RAM trimmed")
+            } catch (_: Exception) { appendLog("Boost: cache trim skipped") }
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            appendLog("Do Not Disturb: " +
+                if (nm != null && nm.currentInterruptionFilter !=
+                    android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
+                    "ON" else "OFF - turn ON in quick settings for no disturbance")
             val st = RootManager.checkRoot(this)
             appendLog("Root: " + if (st.uid0) "OK (uid=0)" else "not granted")
             if (st.uid0 && !RootManager.injectEnabled(this)) {
