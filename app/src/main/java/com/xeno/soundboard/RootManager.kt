@@ -206,7 +206,7 @@ object RootManager {
     }
 
     /** One-click inject. Remembered root grant; honest when unsupported. */
-    fun inject(ctx: Context, enable: Boolean): String {
+    fun inject(ctx: Context, enable: Boolean, log: (String) -> Unit = {}): String {
         val s = checkRoot(ctx)
         if (!s.uid0) {
             setInjectEnabled(ctx, false)
@@ -220,7 +220,7 @@ object RootManager {
         }
         // v3.6 primary route (all Android 13+ phones, no snd-aloop):
         // open-source AudioPolicy injector (VirtuMic technique, MIT).
-        val injectorMsg = VirtualMicEngine.start(ctx)
+        val injectorMsg = VirtualMicEngine.start(ctx, log)
         if (VirtualMicEngine.running) {
             setInjectEnabled(ctx, true)
             return injectorMsg
@@ -228,8 +228,11 @@ object RootManager {
         if (!s.compatible) {
             // Fallback route without snd-aloop: remote_submix HAL loopback.
             if (s.remoteSubmix && s.remoteSubmixOutput) {
+                log("Fallback: trying remote_submix route...")
+                val fb = experimentalApply(ctx, s)
+                fb.lineSequence().take(12).forEach { log("  fallback: $it") }
                 return "Injector route failed, trying fallback.\n" + injectorMsg +
-                    "\n\n" + experimentalApply(ctx, s)
+                    "\n\n" + fb
             }
             setInjectEnabled(ctx, false)
             return "Virtual Mic Inject could NOT be enabled on this device.\n\n" + s.detail

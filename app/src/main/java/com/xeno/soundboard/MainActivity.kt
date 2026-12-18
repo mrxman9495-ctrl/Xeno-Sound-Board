@@ -1828,11 +1828,14 @@ class MainActivity : Activity() {
     // START GAMING MODE boost: permissions -> root -> virtual mic inject ->
     // floating panel (over game only) -> launch Free Fire. Safe routes only:
     // open-source AudioPolicy injector, no driver loader, no game hook.
+    @Volatile private var boosting = false
     private fun boostGaming() {
+        if (boosting) { appendLog("BOOST already running - wait for READY/FAILED line"); return }
         if (!Settings.canDrawOverlays(this)) {
             appendLog("Overlay permission missing - opening settings")
             requestOverlay(); return
         }
+        boosting = true
         appendLog("BOOST start")
         appendLog("Overlay: GRANTED")
         appendLog("Accessibility: " + if (accessibilityEnabled()) "GRANTED" else "not enabled (panel still works via overlay)")
@@ -1855,12 +1858,15 @@ class MainActivity : Activity() {
             appendLog("Root: " + if (st.uid0) "OK (uid=0)" else "not granted")
             if (st.uid0 && !RootManager.injectEnabled(this)) {
                 appendLog("Virtual mic inject: starting open-source injector route...")
-                appendLog(RootManager.inject(this, true).lineSequence().firstOrNull() ?: "inject done")
+                val injectResult = RootManager.inject(this, true) { line -> appendLog(line) }
+                injectResult.lineSequence().take(14).forEach { appendLog(it) }
+                appendLog(if (VirtualMicEngine.running) "MIC STATUS: READY" else "MIC STATUS: NOT READY - see lines above")
             } else if (RootManager.injectEnabled(this)) {
                 appendLog("Virtual mic inject: already ON")
             } else {
                 appendLog("Virtual mic: root needed once, panel will still open")
             }
+            boosting = false
             runOnUiThread {
                 startGaming()
                 appendLog("Floating panel ON (over game)")

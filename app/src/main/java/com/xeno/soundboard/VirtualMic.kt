@@ -69,48 +69,71 @@ object VirtualMicEngine {
         } catch (e: Exception) { -1 to (e.message ?: "su error") }
     }
 
-    /** Start root injector daemon + mixer. Returns honest status text. */
-    fun start(ctx: Context): String {
-        if (running) return "Virtual mic injector already running."
+    /** Start root injector daemon + mixer. Returns honest status text.
+     *  v4.0: detailed step log, READY handshake over the socket (connect
+     *  alone is NOT success), daemon APK copied to /data/local/tmp so
+     *  SELinux app-dir rules cannot block app_process reading it, setsid
+     *  so the su session cannot kill the daemon on exit, and pkill uses
+     *  the bracket trick so it never matches its own shell. */
+    fun start(ctx: Context, log: (String) -> Unit = {}): String {
+        if (running) { log("Injector already running (READY earlier)"); return "Virtual mic injector already running." }
         if (Build.VERSION.SDK_INT < 33) {
             lastError = "Android 13+ required for AudioPolicy injector (this phone: API ${Build.VERSION.SDK_INT})"
-            return lastError
+            log(lastError); return lastError
         }
         val apk = ctx.applicationInfo.sourceDir
-        su("pkill -f xeno_vmic 2>/dev/null; sleep 1; echo cleaned")
-        val launch = su(
-            "CLASSPATH=$apk nohup app_process /system/bin --nice-name=xeno_vmic " +
-                "com.xeno.soundboard.InjectorMain $PORT " +
-                "> /data/local/tmp/xeno_vmic.log 2>&1 & echo \$!"
+        log("Injector: preparing daemon (apk=$apk)")
+        val prep = su(
+            "pkill -f 'xeno[_]vmic' 2>/dev/null; sleep 1; " +
+            "cp $apk /data/local/tmp/xeno_vmic.apk && chmod 644 /data/local/tmp/xeno_vmic.apk && echo APK_COPIED; " +
+            "id; getenforce 2>/dev/null; ls -l /data/local/tmp/xeno_vmic.apk"
         )
-        // Wait for the daemon socket (policy registration can take a moment).
+        prep.second.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
+        val launch = su(
+            "rm -f /data/local/tmp/xeno_vmic.log; " +
+            "CLASSPATH=/data/local/tmp/xeno_vmic.apk setsid app_process /system/bin --nice-name=xeno_vmic " +
+            "com.xeno.soundboard.InjectorMain $PORT " +
+            "</dev/null >/data/local/tmp/xeno_vmic.log 2>&1 & echo DAEMON_PID=\$!"
+        )
+        log("Injector: " + launch.second.trim().replace("\n", " "))
         var sock: Socket? = null
-        var log = ""
-        for (i in 0 until 24) {
+        var readyLine = ""
+        for (i in 0 until 30) {
             Thread.sleep(500)
             try {
-                val s = Socket()
-                s.connect(InetSocketAddress("127.0.0.1", PORT), 800)
-                s.tcpNoDelay = true
-                sock = s; break
-            } catch (_: Exception) {}
-            if (i == 10) log = su("cat /data/local/tmp/xeno_vmic.log 2>/dev/null").second
+                val cand = Socket()
+                cand.connect(InetSocketAddress("127.0.0.1", PORT), 800)
+                cand.soTimeout = 3000
+                val line = cand.getInputStream().bufferedReader().readLine() ?: ""
+                if (line.startsWith("READY")) { sock = cand; readyLine = line; break }
+                log("Injector: socket answered without READY: $line")
+                cand.close()
+            } catch (e: Exception) {
+                if (i == 9 || i == 19) {
+                    log("Injector: waiting for daemon (${(i + 1) / 2}s)...")
+                    su("cat /data/local/tmp/xeno_vmic.log 2>/dev/null").second
+                        .lineSequence().filter { it.isNotBlank() }.forEach { log("  daemon: $it") }
+                }
+            }
         }
         if (sock == null) {
-            log = su("cat /data/local/tmp/xeno_vmic.log 2>/dev/null; echo ---; ps -A | grep -i xeno_vmic").second
-            lastError = "Injector daemon did not start. Log:\n$log launch=${launch.second.trim()}"
-            su("pkill -f xeno_vmic 2>/dev/null; echo killed")
-            return lastError
+            val dump = su("echo ---daemon-log---; cat /data/local/tmp/xeno_vmic.log 2>/dev/null; " +
+                "echo ---ps---; ps -A 2>/dev/null | grep -i 'xeno[_]vmic'; echo ---end---").second
+            dump.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
+            lastError = "Injector daemon did not reach READY. See terminal log lines above."
+            log("Injector: FAILED - no READY handshake")
+            su("pkill -f 'xeno[_]vmic' 2>/dev/null; echo killed")
+            return lastError + "\n" + dump.trim()
         }
+        log("Injector: $readyLine")
         socket = sock
         out = BufferedOutputStream(sock.getOutputStream(), 65536)
         running = true
-        startMixer(ctx.applicationContext)
-        val readyLog = su("cat /data/local/tmp/xeno_vmic.log 2>/dev/null").second.trim()
-        return "Virtual mic injector: ON (open-source AudioPolicy injector route, " +
-            "no snd-aloop needed). Your real voice + clips mix into the mic feed " +
-            "for MIC / VOICE_COMMUNICATION recording apps. Test in Free Fire " +
-            "voice chat to confirm teammates hear it.\n$readyLog"
+        startMixer(ctx.applicationContext, log)
+        log("Injector: READY - mic + clip mix streaming to injection track")
+        return "Virtual mic injector: ON ($readyLine). Your real voice + clips mix " +
+            "into the mic feed for MIC / VOICE_COMMUNICATION recording apps. " +
+            "Test in Free Fire voice chat to confirm teammates hear it."
     }
 
     fun stop() {
@@ -120,10 +143,10 @@ object VirtualMicEngine {
         try { socket?.close() } catch (_: Exception) {}
         out = null; socket = null
         mixThread = null
-        Thread { su("pkill -f xeno_vmic 2>/dev/null; echo stopped") }.start()
+        Thread { su("pkill -f 'xeno[_]vmic' 2>/dev/null; echo stopped") }.start()
     }
 
-    private fun startMixer(ctx: Context) {
+    private fun startMixer(ctx: Context, log: (String) -> Unit = {}) {
         mixThread = Thread {
             var rec: AudioRecord? = null
             try {
@@ -144,7 +167,7 @@ object VirtualMicEngine {
                             }
                             if (realMic != null) rec.setPreferredDevice(realMic)
                         } catch (_: Exception) {}
-                        if (rec.state == AudioRecord.STATE_INITIALIZED) rec.startRecording()
+                        if (rec.state == AudioRecord.STATE_INITIALIZED) { rec.startRecording(); log("Mixer: real mic capture ON (voice + clip mix)") }
                         else { rec.release(); rec = null }
                     }
                 }
@@ -307,6 +330,9 @@ object InjectorMain {
     @JvmStatic
     fun main(args: Array<String>) {
         val port = args.firstOrNull()?.toIntOrNull() ?: 49321
+        println("INJECTOR_MAIN start port=$port uid=" + android.os.Process.myUid())
+        System.out.flush()
+        try { android.os.Looper.prepareMainLooper() } catch (_: Exception) {}
         try {
             val tracks = mutableListOf<AudioTrack>()
             val presets = intArrayOf(
@@ -339,15 +365,25 @@ object InjectorMain {
                 println("INJECTOR client connected")
                 System.out.flush()
                 try {
+                    client.getOutputStream().write(
+                        ("READY tracks=" + tracks.size + " port=" + port + "\n").toByteArray())
+                    client.getOutputStream().flush()
+                } catch (_: Exception) {}
+                try {
                     val input = client.getInputStream()
                     val buf = ByteArray(9600)
+                    var total = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
+                        total += n
+                        if (total <= n) { println("INJECTOR first PCM bytes=$n"); System.out.flush() }
                         for (t in tracks) {
-                            try { t.write(buf, 0, n, AudioTrack.WRITE_NON_BLOCKING) } catch (_: Exception) {}
+                            try { t.write(buf, 0, n, AudioTrack.WRITE_BLOCKING) } catch (_: Exception) {}
                         }
                     }
+                    println("INJECTOR PCM total bytes=$total")
+                    System.out.flush()
                 } catch (_: Exception) {
                 } finally {
                     try { client.close() } catch (_: Exception) {}
@@ -388,16 +424,18 @@ object InjectorMain {
         val attributes = attrBuilder.build()
 
         val ruleBuilder = ruleBuilderClass.getDeclaredConstructor().newInstance()
-        ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
-            .invoke(ruleBuilder, ruleMatch, attributes)
+        // Role FIRST (AOSP examples do this; adding a capture-preset rule
+        // before setting the role can throw role/rule incompatibility).
         try {
             ruleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
                 .invoke(ruleBuilder, mixRoleInjector)
-        } catch (_: Exception) {
-            ruleBuilderClass.methods.firstOrNull {
-                it.name == "setTargetMixType" && it.parameterTypes.size == 1
-            }?.invoke(ruleBuilder, mixRoleInjector)
+            println("INJECTOR preset=$preset role=INJECTOR set")
+        } catch (e: Exception) {
+            println("INJECTOR preset=$preset setTargetMixRole FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
         }
+        System.out.flush()
+        ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
+            .invoke(ruleBuilder, ruleMatch, attributes)
         val rule = ruleBuilderClass.getMethod("build").invoke(ruleBuilder)
 
         val format = AudioFormat.Builder()
@@ -411,8 +449,21 @@ object InjectorMain {
             .invoke(mixBuilder, routeLoopBack)
         val mix = mixBuilderClass.getMethod("build").invoke(mixBuilder)
 
+        // AudioPolicy.Builder needs a real Context (null can NPE inside
+        // build/register on Samsung). app_process has no app context, so
+        // borrow the system context via ActivityThread.
+        var sysCtx: Context? = null
+        try {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val at = atClass.getMethod("systemMain").invoke(null)
+            sysCtx = atClass.getMethod("getSystemContext").invoke(at) as? Context
+            println("INJECTOR systemContext=" + (sysCtx != null))
+        } catch (e: Exception) {
+            println("INJECTOR systemContext FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+        }
+        System.out.flush()
         val policyBuilder = try {
-            policyBuilderClass.getDeclaredConstructor(Context::class.java).newInstance(null)
+            policyBuilderClass.getDeclaredConstructor(Context::class.java).newInstance(sysCtx)
         } catch (_: Exception) {
             policyBuilderClass.getDeclaredConstructor().newInstance()
         }
@@ -422,7 +473,12 @@ object InjectorMain {
         val registerResult = try {
             AudioManager::class.java.getMethod("registerAudioPolicyStatic", policyClass)
                 .invoke(null, policy) as? Int
-        } catch (_: Exception) { null }
+        } catch (e: Exception) {
+            println("INJECTOR preset=$preset register FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+            System.out.flush(); -99
+        }
+        println("INJECTOR preset=$preset registerAudioPolicyStatic=$registerResult")
+        System.out.flush()
         if (registerResult != null && registerResult != 0) {
             println("INJECTOR preset=$preset registerAudioPolicyStatic=$registerResult")
             return null
