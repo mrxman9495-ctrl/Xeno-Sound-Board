@@ -53,11 +53,11 @@ object VirtualMicEngine {
     @Volatile private var clipChunk: ShortArray? = null
     @Volatile private var clipPos = 0
     @Volatile var clipActive = false
+        private set
     @Volatile private var stopping = false
     @Volatile private var appCtx: Context? = null
     @Volatile private var lastDaemonSeen = 0L
     private val startLock = Any()
-        private set
     @Volatile private var clipVolume = 1f
 
     private fun su(command: String, timeoutSec: Long = 15): Pair<Int, String> {

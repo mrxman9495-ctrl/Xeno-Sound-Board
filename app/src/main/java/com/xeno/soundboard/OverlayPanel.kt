@@ -29,7 +29,7 @@ import android.view.ViewOutlineProvider
  */
 class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> Unit = {}) {
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var bubble: ImageView? = null
+    private var bubble: TextView? = null
     private var panel: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
@@ -60,70 +60,43 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         if (prev != null && prev !== this) prev.hide()
         active = this
         if (bubble != null) return
-        // Floating button = app logo (user logo), circular with neon ring.
-        val b = ImageView(ctx).apply {
-            setImageResource(R.drawable.xeno_logo)
-            scaleType = ImageView.ScaleType.CENTER_CROP
+        // v4.5: NO round ball. Small XENO name tab pinned top-center,
+        // out of the middle of the game. Tap only opens the window;
+        // it never auto-opens and is not draggable into gameplay area.
+        val b = TextView(ctx).apply {
+            text = "XENO"
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            letterSpacing = 0.15f
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xE6050A14.toInt())
-                setStroke(dp(2), neon)
-            }
-            clipToOutline = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    outline.setOval(0, 0, view.width, view.height)
-                }
+                shape = GradientDrawable.RECTANGLE
+                cornerRadii = floatArrayOf(0f,0f,0f,0f,dp(10).toFloat(),dp(10).toFloat(),dp(10).toFloat(),dp(10).toFloat())
+                setColor(0xE60A0E18.toInt())
+                setStroke(dp(1), neon)
             }
             elevation = dp(8).toFloat()
-            contentDescription = "XENO SOUND PRO"
+            contentDescription = "XENO SOUND PRO - tap to open"
+            setOnClickListener { togglePanel() }
+            setOnLongClickListener { closeFully(); true }
         }
-        val size = dp(54)
         val params = WindowManager.LayoutParams(
-            size, size, overlayType(),
+            dp(72), dp(26), overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(10); y = dp(160)
-        }
-        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
-        var longPressed = false
-        val longPressRunnable = Runnable {
-            if (!moved) { longPressed = true; closeFully() }
-        }
-        b.setOnTouchListener { _, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY
-                    startX = params.x; startY = params.y; moved = false; longPressed = false
-                    b.postDelayed(longPressRunnable, 600)
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - downX).toInt(); val dy = (e.rawY - downY).toInt()
-                    if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(8)) {
-                        moved = true; b.removeCallbacks(longPressRunnable)
-                    }
-                    params.x = startX + dx; params.y = startY + dy
-                    try { wm.updateViewLayout(b, params) } catch (_: Exception) {}
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    b.removeCallbacks(longPressRunnable)
-                    if (!moved && !longPressed && e.action == MotionEvent.ACTION_UP) togglePanel()
-                    true
-                }
-                else -> false
-            }
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0; y = 0
         }
         bubble = b; bubbleParams = params
         try { wm.addView(b, params) } catch (_: Exception) {}
     }
 
+    /** v4.5: game foreground only shows the top XENO tab.
+     *  Window opens ONLY when user taps the tab. */
     fun expand() {
         if (bubble == null) show()
-        if (panel == null) togglePanel()
     }
 
     fun minimize() = hidePanel()
@@ -303,9 +276,9 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = bubbleParams?.x ?: dp(10)
-            y = (bubbleParams?.y ?: dp(160)) + dp(64)
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dp(30)
             // Keep panel on screen
             if (x + panelWidth > metrics.widthPixels) x = maxOf(0, metrics.widthPixels - panelWidth)
             if (y > metrics.heightPixels - dp(220)) y = maxOf(0, metrics.heightPixels - dp(320))
