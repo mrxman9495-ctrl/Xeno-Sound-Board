@@ -326,7 +326,7 @@ object SoundEngine {
      * Bangla voice data is installed. Pitch comes from pad.freq (percent).
      */
     private fun speak(ctx: Context, pad: Pad, volume: Float) {
-        val doSpeak = {
+        val doSpeak: () -> Unit = {
             val engine = tts
             if (engine == null || !ttsReady) {
                 playTone(660, volume)
