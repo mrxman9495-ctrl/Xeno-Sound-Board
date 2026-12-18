@@ -139,7 +139,7 @@ object VirtualMicEngine {
         }
         if (sock == null) {
             val dump = su("echo ---daemon-log---; cat /data/local/tmp/xeno_vmic.log 2>/dev/null; " +
-                "echo ---ps---; ps -A 2>/dev/null | grep -i '[I]njectorMain\|xeno_vmic'; cat /proc/\$(cat /data/local/tmp/xeno_vmic.pid 2>/dev/null)/cmdline 2>/dev/null | tr '\\0' ' '; echo; echo ---end---").second
+                "echo ---ps---; ps -A 2>/dev/null | grep -iE '[I]njectorMain|xeno_vmic'; cat /proc/\$(cat /data/local/tmp/xeno_vmic.pid 2>/dev/null)/cmdline 2>/dev/null | tr '\\0' ' '; echo; echo ---end---").second
             dump.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
             lastError = "Injector daemon did not reach READY. See terminal log lines above."
             log("INJECT PROBLEM: daemon did not reach READY (step 4/5 failed)")
