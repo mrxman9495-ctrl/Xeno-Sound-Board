@@ -18,6 +18,9 @@ import android.widget.CheckBox
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.ImageView
+import android.graphics.Outline
+import android.view.ViewOutlineProvider
 
 /**
  * Floating gaming panel: draggable bubble, expandable/minimizable panel,
@@ -26,7 +29,7 @@ import android.widget.TextView
  */
 class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> Unit = {}) {
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var bubble: TextView? = null
+    private var bubble: ImageView? = null
     private var panel: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
@@ -57,18 +60,23 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         if (prev != null && prev !== this) prev.hide()
         active = this
         if (bubble != null) return
-        val b = TextView(ctx).apply {
-            text = "X"
-            textSize = 22f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(neon)
-            gravity = Gravity.CENTER
+        // Floating button = app logo (user logo), circular with neon ring.
+        val b = ImageView(ctx).apply {
+            setImageResource(R.drawable.xeno_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(0xE6050A14.toInt())
                 setStroke(dp(2), neon)
             }
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
             elevation = dp(8).toFloat()
+            contentDescription = "XENO SOUND PRO"
         }
         val size = dp(54)
         val params = WindowManager.LayoutParams(
