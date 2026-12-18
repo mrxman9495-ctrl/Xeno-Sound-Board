@@ -42,7 +42,7 @@ object PadStore {
     )
     val accents = intArrayOf(
         0xFF00C8FF.toInt(), 0xFF2E7DFF.toInt(), 0xFF00E5C7.toInt(),
-        0xFF7C5CFF.toInt(), 0xFF00A8FF.toInt(), 0xFF38BDF8.toInt()
+        0xFFB04DFF.toInt(), 0xFF00A8FF.toInt(), 0xFF38BDF8.toInt()
     )
 
     // No preset sounds at all: library starts empty, user imports custom clips only.
@@ -138,6 +138,24 @@ object PadStore {
         val d = File(ctx.filesDir, "sounds")
         if (!d.exists()) d.mkdirs()
         return d
+    }
+
+    fun boolPref(ctx: Context, key: String, default: Boolean): Boolean =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(key, default)
+    fun setBoolPref(ctx: Context, key: String, v: Boolean) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(key, v).apply()
+    }
+    fun intPref(ctx: Context, key: String, default: Int): Int =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(key, default)
+    fun setIntPref(ctx: Context, key: String, v: Int) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putInt(key, v).apply()
+    }
+    fun resetSettings(ctx: Context) {
+        val e = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+        for (k in listOf("boost","stop_on_exit","fade_out","zip_auto_extract",
+            "panel_overlay_pref","panel_opacity","panel_compact","root_mode",
+            "auto_hide_typing","pin_panel","volume")) e.remove(k)
+        e.apply()
     }
 
     fun thumbsDir(ctx: Context): File {

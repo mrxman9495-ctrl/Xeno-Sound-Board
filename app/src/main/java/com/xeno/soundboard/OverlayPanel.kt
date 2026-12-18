@@ -14,7 +14,9 @@ import android.widget.Button
 import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.CheckBox
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 
 /**
@@ -31,7 +33,8 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
     private var selectedCategory: String = Categories.ALL
     private var gridRef: GridLayout? = null
 
-    private val neon = 0xFF00C8FF.toInt()
+    private val neon = 0xFF00D4FF.toInt()
+    private val purple = 0xFFB04DFF.toInt()
     private val graphite = 0xF20A0E18.toInt()
 
     private fun overlayType(): Int =
@@ -115,10 +118,11 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
     private fun buildPanel() {
         val metrics = ctx.resources.displayMetrics
         val landscape = metrics.widthPixels > metrics.heightPixels
+        val compact = PadStore.boolPref(ctx, "panel_compact", true)
         val panelWidth = if (landscape)
-            minOf((metrics.widthPixels * 0.58f).toInt(), dp(620))
+            minOf((metrics.widthPixels * if (compact) 0.58f else 0.72f).toInt(), dp(680))
         else
-            minOf((metrics.widthPixels * 0.92f).toInt(), dp(460))
+            minOf((metrics.widthPixels * if (compact) 0.92f else 0.98f).toInt(), dp(520))
         val maxGridHeight = (metrics.heightPixels * if (landscape) 0.52f else 0.42f).toInt()
 
         val root = LinearLayout(ctx).apply {
@@ -130,6 +134,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
                 setStroke(dp(1), neon)
             }
             elevation = dp(14).toFloat()
+            alpha = PadStore.intPref(ctx, "panel_opacity", 95) / 100f
         }
 
         // Header: drag handle + title + stop/minimize/close
@@ -138,7 +143,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(TextView(ctx).apply {
-            text = "XENO SOUND PRO"
+            text = "XENO  SOUND PRO"
             setTextColor(neon); textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             letterSpacing = 0.12f
@@ -158,7 +163,24 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             ).apply { setMargins(dp(4), 0, 0, 0) }
             setOnClickListener { action() }
         }
-        header.addView(headBtn("Stop") { SoundEngine.stop(); refreshGrid() })
+        header.addView(TextView(ctx).apply {
+            text = when {
+                RootManager.injectEnabled(ctx) -> "MIC: INJECT ON"
+                RootManager.rootGranted(ctx) && RootManager.lastCompatible(ctx) -> "MIC: READY"
+                RootManager.rootGranted(ctx) -> "MIC: NOT COMPATIBLE"
+                else -> "MIC: SPEAKER"
+            }
+            textSize = 10f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (RootManager.injectEnabled(ctx)) 0xFF2EE66B.toInt() else 0xFFFFC400.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat(); setColor(0xCC0A1A33.toInt()); setStroke(dp(1), purple)
+            }
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(4), 0, dp(4), 0) }
+        })
+        header.addView(headBtn("STOP") { SoundEngine.stop(); refreshGrid() })
         header.addView(headBtn("—") { minimize() })
         header.addView(Button(ctx).apply {
             text = "OFF ✕"; isAllCaps = false; textSize = 13f
@@ -185,7 +207,14 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         for (cat in cats) {
             val selected = cat == selectedCategory
             chipRow.addView(Button(ctx).apply {
-                text = cat; isAllCaps = false; textSize = 11f
+                text = when (cat) {
+                    Categories.ALL -> "All"; Categories.FAVORITES -> "Favs"
+                    "Bangla Funny Clips" -> "Bangla Funny"
+                    "Dipjol-Style Viral Meme" -> "Dipjol"
+                    "Bangla Movie Funny Dialogues" -> "Movie"
+                    "Troll Sounds" -> "Troll"; "Gaming Reactions" -> "FF Sfx"
+                    else -> cat
+                }; isAllCaps = false; textSize = 11f
                 setTextColor(if (selected) 0xFF04121F.toInt() else Color.WHITE)
                 background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
@@ -218,10 +247,49 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         root.addView(scroll)
         refreshGrid()
 
-        root.addView(TextView(ctx).apply {
-            text = "Tap = play/stop  •  Bubble long-press = panel OFF  •  OFF ✕ = পুরা বন্ধ"
-            setTextColor(0xFF8FA8C8.toInt()); textSize = 11f
+        val footer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(8), 0, 0)
+        }
+        footer.addView(TextView(ctx).apply {
+            text = "Vol"; setTextColor(neon); textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        footer.addView(SeekBar(ctx).apply {
+            max = 100; progress = (PadStore.volume(ctx) * 100).toInt()
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    PadStore.setVolume(ctx, p / 100f)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+        footer.addView(Button(ctx).apply {
+            text = "STOP ALL"; isAllCaps = false; textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat(); setColor(0xFFB71C1C.toInt())
+                setStroke(dp(1), 0xFFFF5252.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)
+            ).apply { setMargins(dp(6), 0, dp(6), 0) }
+            setOnClickListener { SoundEngine.stop(); refreshGrid() }
+        })
+        footer.addView(CheckBox(ctx).apply {
+            text = "Pin"; setTextColor(Color.WHITE); textSize = 12f
+            isChecked = PadStore.boolPref(ctx, "pin_panel", false)
+            setOnCheckedChangeListener { _, checked ->
+                PadStore.setBoolPref(ctx, "pin_panel", checked)
+            }
+        })
+        root.addView(footer)
+        root.addView(TextView(ctx).apply {
+            text = "Tap = play/stop - Bubble long-press = panel OFF"
+            setTextColor(0xFF8FA8C8.toInt()); textSize = 11f
+            setPadding(0, dp(6), 0, 0)
         })
 
         val params = WindowManager.LayoutParams(
@@ -282,7 +350,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             val cellW = dp(if (landscape) 118 else 104)
             if (shown.isEmpty()) {
                 grid.addView(TextView(ctxLocal).apply {
-                    text = if (pads.isEmpty()) "Library খালি — app থেকে clip import করো" else "এই category-তে clip নাই"
+                    text = if (pads.isEmpty()) "Library empty - import clips in the app" else "No clips in this category"
                     setTextColor(0xFF8FA8C8.toInt()); textSize = 13f
                     setPadding(dp(8), dp(16), dp(8), dp(16))
                 })

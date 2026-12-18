@@ -60,7 +60,8 @@ class XenoAccessibilityService : AccessibilityService() {
         } else if (!gameFg && gameWasForeground && pkg != packageName &&
             pkg != "com.android.systemui"
         ) {
-            panel?.minimize()
+            if (PadStore.boolPref(this, "stop_on_exit", true)) SoundEngine.stop()
+            if (!PadStore.boolPref(this, "pin_panel", false)) panel?.minimize()
         }
         if (pkg != "com.android.systemui") gameWasForeground = gameFg
     }

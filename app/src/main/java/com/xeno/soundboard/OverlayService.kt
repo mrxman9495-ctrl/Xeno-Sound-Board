@@ -17,7 +17,7 @@ import android.os.Looper
  * detection via UsageStats (when Usage Access is granted).
  *
  * OFF really means OFF (v2.2 fix): the panel OFF button, bubble
- * long-press, the notification "Panel বন্ধ করো" action, the in-app
+ * long-press, the notification "Panel OFF" action, the in-app
  * stop button, and swiping the app away from Recents all remove the
  * overlay, stop the foreground service and clear PanelState so the
  * Accessibility service cannot resurrect the bubble. START_NOT_STICKY
@@ -97,12 +97,12 @@ class OverlayService : Service() {
             )
             val notification = Notification.Builder(this, channelId)
                 .setContentTitle("XENO SOUND PRO")
-                .setContentText("Gaming panel চালু আছে — বন্ধ করতে OFF চাপ দাও")
+                .setContentText("Gaming panel is ON - tap OFF to close")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
                 .addAction(
                     Notification.Action.Builder(
-                        null, "Panel বন্ধ করো (OFF)", stopPending
+                        null, "Panel OFF", stopPending
                     ).build()
                 )
                 .build()
@@ -134,7 +134,12 @@ class OverlayService : Service() {
                     } else if (!gameFg && gameWasForeground && fg != null &&
                         fg != packageName
                     ) {
-                        panel?.minimize()
+                        if (PadStore.boolPref(this@OverlayService, "stop_on_exit", true)) {
+                            SoundEngine.stop()
+                        }
+                        if (!PadStore.boolPref(this@OverlayService, "pin_panel", false)) {
+                            panel?.minimize()
+                        }
                     }
                     gameWasForeground = gameFg
                 } catch (_: Exception) {}

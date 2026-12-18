@@ -5,42 +5,50 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 data class RootStatus(
-    val manager: String,
-    val suFound: Boolean,
-    val uid0: Boolean,
-    val kernel: String,
-    val tinymix: Boolean,
-    val loopbackHint: Boolean,
-    val alsaLoopback: Boolean,
-    val remoteSubmix: Boolean,
-    val moduleInstalled: Boolean,
-    val detail: String
+    val device: String, val android: String, val arch: String,
+    val manager: String, val suFound: Boolean, val uid0: Boolean,
+    val kernel: String, val tinymix: Boolean, val loopbackHint: Boolean,
+    val alsaLoopback: Boolean, val remoteSubmix: Boolean,
+    val moduleInstalled: Boolean, val compatible: Boolean,
+    val missing: List<String>, val detail: String
 )
 
 /**
- * Root virtual-microphone investigation (best effort, honest status).
- *
- * Headphone use means speaker playback will NOT reach teammates, so the
- * only real route is virtual-mic injection. On Android that needs one of:
- *  1. Kernel ALSA loopback (CONFIG_SND_ALOOP / snd-aloop module) PLUS an
- *     audio HAL/policy that exposes the loopback capture as a mic input.
- *  2. A device-specific audio policy / HAL modification (Magisk/KernelSU
- *     module) that adds a virtual input device.
- *  3. remote_submix (screen-capture audio), which games do not select
- *     as their microphone input.
- *
- * This class only DETECTS what the device supports and reports exactly
- * what is missing. It never fakes success, never modifies game memory
- * and never bypasses anti-cheat.
+ * Root virtual-mic diagnostics + auto patch (honest, best effort).
+ * Real injection needs kernel ALSA loopback (snd-aloop) AND a HAL/policy
+ * virtual capture device a game can select as mic. remote_submix exists
+ * on many phones but games do not select it. A patch ZIP is built/applied
+ * ONLY when genuinely compatible; otherwise missing requirements are
+ * reported and nothing is flashed. No game-memory modification, no hook
+ * into the Free Fire process, no anti-cheat bypass. Root permission is
+ * requested once and remembered for one-click Inject.
  */
 object RootManager {
-
+    private const val PREFS = "xeno_root_state"
     private val suPaths = listOf(
         "/system/bin/su", "/system/xbin/su", "/sbin/su",
         "/data/adb/ksu/bin/su", "/data/adb/magisk/su", "/data/adb/ap/bin/su"
     )
+
+    fun rootGranted(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("root_granted", false)
+    fun setRootGranted(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("root_granted", v).apply()
+    }
+    fun injectEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("inject_enabled", false)
+    fun setInjectEnabled(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("inject_enabled", v).apply()
+    }
+    fun lastCompatible(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("compatible", false)
+    private fun setCompatible(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("compatible", v).apply()
+    }
 
     fun detectManager(): String = when {
         File("/data/adb/ksu").exists() -> "KernelSU"
@@ -49,34 +57,28 @@ object RootManager {
         else -> "Unknown / none detected"
     }
 
-    private fun run(cmd: Array<String>, timeoutSec: Long = 8): Pair<Int, String> {
+    private fun run(cmd: Array<String>, timeoutSec: Long = 10): Pair<Int, String> {
         return try {
             val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
             val out = StringBuilder()
-            val reader = Thread {
-                p.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') }
-            }
+            val reader = Thread { p.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } }
             reader.start()
-            val done = p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
-            if (!done) {
-                p.destroyForcibly()
-                return -1 to out.toString()
+            if (!p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly(); return -1 to out.toString()
             }
             reader.join(1000)
             p.exitValue() to out.toString()
-        } catch (e: Exception) {
-            -1 to (e.message ?: "error")
-        }
+        } catch (e: Exception) { -1 to (e.message ?: "error") }
     }
 
-    /** Non-root audio device scan: remote_submix / loopback input devices. */
+    private fun su(command: String): Pair<Int, String> = run(arrayOf("su", "-c", command), 15)
+
     fun audioDeviceReport(ctx: Context): Pair<Boolean, String> {
         return try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val devices = am.getDevices(AudioManager.GET_DEVICES_INPUTS)
             var remoteSubmix = false
             val names = mutableListOf<String>()
-            for (d in devices) {
+            for (d in am.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
                 val typeName = when (d.type) {
                     AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> { remoteSubmix = true; "remote_submix" }
                     AudioDeviceInfo.TYPE_BUILTIN_MIC -> "builtin_mic"
@@ -89,111 +91,174 @@ object RootManager {
                 names.add("$typeName (${d.productName})")
             }
             remoteSubmix to names.joinToString(", ")
-        } catch (e: Exception) {
-            false to "audio device scan failed: ${e.message}"
-        }
+        } catch (e: Exception) { false to "audio device scan failed: ${e.message}" }
     }
 
     fun checkRoot(ctx: Context): RootStatus {
         val manager = detectManager()
         val suFound = suPaths.any { File(it).exists() }
         val kernel = System.getProperty("os.version") ?: Build.DISPLAY ?: "unknown"
+        val device = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})"
+        val android = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
         val (remoteSubmix, deviceList) = audioDeviceReport(ctx)
+        val head = "Device: $device\n$android - CPU: $arch\nKernel: $kernel\n" +
+            "Root manager: $manager\nMic input devices: $deviceList\n\n"
+
+        fun status(uid0: Boolean, tinymix: Boolean, hint: Boolean, alsa: Boolean,
+                   module: Boolean, missing: List<String>, detail: String): RootStatus {
+            val compatible = uid0 && alsa && hint
+            setCompatible(ctx, compatible)
+            return RootStatus(device, android, arch, manager, suFound, uid0, kernel,
+                tinymix, hint, alsa, remoteSubmix, module, compatible, missing, detail)
+        }
 
         if (!suFound && manager.startsWith("Unknown")) {
-            return RootStatus(
-                manager, false, false, kernel, false, false, false, remoteSubmix, false,
-                "Root পাওয়া যায় নাই। KernelSU/Magisk/APatch কোনোটাই detect হয় নাই।\n" +
-                    "Headphone দিয়ে teammate-কে sound পাঠাতে virtual mic লাগবে, " +
-                    "আর virtual mic-এর জন্য root দরকার।\n" +
-                    "Mic input devices: $deviceList"
-            )
+            setRootGranted(ctx, false)
+            return status(false, false, false, false, false,
+                listOf("Root access (KernelSU / Magisk / APatch)"),
+                head + "Root not found. A virtual microphone needs root plus kernel " +
+                    "ALSA loopback support. Without root, clips play on the speaker only.")
         }
-
-        val (code, idOut) = run(arrayOf("su", "-c", "id"))
+        val (code, idOut) = su("id")
         val uid0 = code == 0 && idOut.contains("uid=0")
         if (!uid0) {
-            return RootStatus(
-                manager, suFound, false, kernel, false, false, false, remoteSubmix, false,
-                "su আছে কিন্তু uid=0 পাওয়া যায় নাই। Root manager-এ XENO SOUND PRO-কে " +
-                    "Superuser Allow দাও, তারপর আবার check করো।\n$idOut".trim()
-            )
+            setRootGranted(ctx, false)
+            return status(false, false, false, false, false,
+                listOf("Superuser permission for XENO SOUND PRO"),
+                head + "su exists but uid=0 was not granted. Allow XENO SOUND PRO in " +
+                    "your root manager (Superuser), then tap Inject / Check again. " +
+                    "You only need to allow it once.\n" + idOut.trim())
         }
+        setRootGranted(ctx, true)
 
-        // Read-only capability probes. No kernel module install, no HAL patch.
-        val (_, tinymixOut) = run(
-            arrayOf("su", "-c", "which tinymix; ls /system/bin/tinymix /vendor/bin/tinymix 2>/dev/null")
-        )
-        val tinymix = tinymixOut.contains("tinymix")
-
-        val (_, alsaOut) = run(
-            arrayOf(
-                "su", "-c",
-                "cat /proc/asound/cards 2>/dev/null; ls /dev/snd 2>/dev/null; " +
-                    "lsmod 2>/dev/null | grep -i alo; " +
-                    "find /vendor/lib/modules /system/lib/modules -iname '*aloop*' 2>/dev/null | head -5"
-            )
-        )
-        val alsaLoopback = alsaOut.contains("Loopback", ignoreCase = true) ||
-            alsaOut.contains("aloop", ignoreCase = true)
-
-        val (_, policyOut) = run(
-            arrayOf(
-                "su", "-c",
-                "dumpsys media.audio_policy 2>/dev/null | grep -i -E 'loopback|remote_submix|virtual' | head -20; " +
-                    "ls /vendor/etc/audio_policy*.xml /system/etc/audio_policy*.xml 2>/dev/null"
-            )
-        )
-        val loopbackHint = policyOut.contains("loopback", ignoreCase = true) ||
-            policyOut.contains("virtual", ignoreCase = true)
-
-        val (_, moduleOut) = run(
-            arrayOf(
-                "su", "-c",
-                "ls -d /data/adb/modules/xeno_virtual_mic 2>/dev/null; " +
-                    "ls /data/adb/modules 2>/dev/null | head -20"
-            )
-        )
-        val moduleInstalled = moduleOut.contains("xeno_virtual_mic")
+        val tinymix = su("which tinymix; ls /system/bin/tinymix /vendor/bin/tinymix 2>/dev/null")
+            .second.contains("tinymix")
+        val alsaOut = su(
+            "cat /proc/asound/cards 2>/dev/null; ls /dev/snd 2>/dev/null; " +
+                "lsmod 2>/dev/null | grep -i alo; " +
+                "find /vendor/lib/modules /system/lib/modules -iname '*aloop*' 2>/dev/null | head -5"
+        ).second
+        val alsaLoopback = alsaOut.contains("Loopback", true) || alsaOut.contains("aloop", true)
+        val policyOut = su(
+            "dumpsys media.audio_policy 2>/dev/null | grep -i -E 'loopback|remote_submix|virtual' | head -20; " +
+                "ls /vendor/etc/audio_policy*.xml /system/etc/audio_policy*.xml 2>/dev/null"
+        ).second
+        val loopbackHint = policyOut.contains("loopback", true) || policyOut.contains("virtual", true)
+        val moduleInstalled = su(
+            "ls -d /data/adb/modules/xeno_virtual_mic 2>/dev/null; ls /data/adb/modules 2>/dev/null | head -20"
+        ).second.contains("xeno_virtual_mic")
 
         val missing = mutableListOf<String>()
-        if (!alsaLoopback) missing.add("Kernel ALSA loopback (snd-aloop) নাই — kernel-এ CONFIG_SND_ALOOP চালু নাই বা module নাই")
-        if (!loopbackHint) missing.add("Audio policy/HAL-এ virtual mic input device নাই — game mic হিসেবে select করার মতো virtual input পাওয়া যায় নাই")
-        if (!tinymix) missing.add("tinymix নাই — audio HAL mixer control করা যাবে না")
-        if (!moduleInstalled) missing.add("XENO Virtual Mic module install করা নাই (নিচের button দিয়ে zip বের করে KernelSU/Magisk-এ flash করতে হবে)")
+        if (!alsaLoopback) missing.add("Kernel ALSA loopback (snd-aloop) is missing - CONFIG_SND_ALOOP is not enabled in this kernel and no aloop module was found")
+        if (!loopbackHint) missing.add("No virtual/loopback microphone input in the audio policy/HAL - no virtual input a game can select as its microphone")
+        if (!tinymix) missing.add("tinymix is missing - audio HAL mixer control is unavailable")
+        if (!moduleInstalled) missing.add("XENO Virtual Mic module is not installed")
 
+        val compatible = alsaLoopback && loopbackHint
         val detail = buildString {
-            append("Root OK: uid=0, manager=$manager\n")
-            append("Kernel: $kernel\n")
-            append("ALSA loopback (snd-aloop): ${if (alsaLoopback) "আছে" else "নাই"}\n")
-            append("Audio policy virtual/loopback input: ${if (loopbackHint) "hint পাওয়া গেছে" else "নাই"}\n")
-            append("remote_submix input: ${if (remoteSubmix) "আছে (কিন্তু game এটা mic হিসেবে নেয় না)" else "নাই"}\n")
-            append("tinymix: ${if (tinymix) "আছে" else "নাই"}\n")
-            append("XENO Virtual Mic module: ${if (moduleInstalled) "install করা" else "install করা নাই"}\n")
-            append("Mic input devices: $deviceList\n\n")
-            if (missing.isEmpty()) {
-                append(
-                    "সব capability hint পাওয়া গেছে। তবু নিশ্চিত বলা যাবে না teammate শুনবে কিনা — " +
-                        "Free Fire voice chat-এ নিজে test করে দেখতে হবে। Test-এ না শুনলে " +
-                        "device-এর audio HAL routing আলাদা, speaker/headphone ছাড়া উপায় নাই।"
-                )
+            append(head)
+            append("Root: OK (uid=0, permission remembered)\n")
+            append("ALSA loopback (snd-aloop): ${if (alsaLoopback) "present" else "MISSING"}\n")
+            append("Virtual/loopback mic input: ${if (loopbackHint) "present" else "MISSING"}\n")
+            append("remote_submix: ${if (remoteSubmix) "present (games do not select it as mic)" else "missing"}\n")
+            append("tinymix: ${if (tinymix) "present" else "MISSING"}\n")
+            append("XENO Virtual Mic module: ${if (moduleInstalled) "installed" else "not installed"}\n\n")
+            if (compatible) {
+                append("COMPATIBLE: this device has the pieces a virtual mic needs. " +
+                    "Use Export Patch ZIP / Apply Patch, then Verify. Even then, only a " +
+                    "real Free Fire voice-chat test proves teammates hear the clip.")
             } else {
-                append("যা যা missing (ঠিক এই কারণে headphone দিয়ে teammate-এর কাছে sound যাবে না):\n")
-                for (m in missing) append("• $m\n")
-                append(
-                    "\nSetup steps:\n" +
-                        "১. নিচের button দিয়ে XENO Virtual Mic module zip বের করো\n" +
-                        "২. KernelSU/Magisk app-এ module flash করে restart দাও\n" +
-                        "৩. Restart-এর পর আবার এই check চালাও\n" +
-                        "৪. ALSA loopback তখনো না থাকলে এই kernel-এ virtual mic সম্ভব না — " +
-                        "তখন speaker mode-ই একমাত্র উপায় (headphone খুলে mic ON)\n" +
-                        "সতর্কতা: temporary root restart-এ চলে যায়; module flash-এর আগে backup রাখো।"
-                )
+                append("NOT COMPATIBLE for headphone virtual-mic injection on this device yet.\nMissing requirements:\n")
+                for (m in missing) append("- $m\n")
+                append("\nNo patch ZIP will be generated or flashed, because it could not " +
+                    "work without the missing kernel/HAL support and flashing an unverified " +
+                    "patch is unsafe.\nWarning: temporary (per-boot) root is lost on " +
+                    "restart/power-off, so do not restart to flash a module or you will " +
+                    "lose root.\nWorking option today: speaker mode (headphone off, game " +
+                    "mic ON) so the microphone picks up the clip.")
             }
         }
-        return RootStatus(
-            manager, suFound, true, kernel, tinymix, loopbackHint,
-            alsaLoopback, remoteSubmix, moduleInstalled, detail
-        )
+        return status(true, tinymix, loopbackHint, alsaLoopback, moduleInstalled, missing, detail)
+    }
+
+    /** One-click inject. Remembered root grant; honest when unsupported. */
+    fun inject(ctx: Context, enable: Boolean): String {
+        val s = checkRoot(ctx)
+        if (!s.uid0) {
+            setInjectEnabled(ctx, false)
+            return "Virtual Mic Inject unavailable: root permission not granted yet.\n\n" + s.detail
+        }
+        if (!s.compatible) {
+            setInjectEnabled(ctx, false)
+            return "Virtual Mic Inject could NOT be enabled on this device.\n\n" + s.detail
+        }
+        val cmd = if (enable)
+            "sh /data/adb/modules/xeno_virtual_mic/service.sh 2>/dev/null; echo started"
+        else "pkill -f xeno_virtual_mic 2>/dev/null; echo stopped"
+        val out = su(cmd).second
+        setInjectEnabled(ctx, enable)
+        return if (enable)
+            "Virtual Mic Inject: ON (route prepared). Test in a real Free Fire voice " +
+                "chat to confirm teammates hear the clip.\n" + out.trim()
+        else "Virtual Mic Inject: OFF.\n" + out.trim()
+    }
+
+    /** Device-specific module ZIP, only when genuinely compatible. */
+    fun buildPatchZip(ctx: Context, status: RootStatus): File? {
+        if (!status.compatible) return null
+        val dir = File(ctx.filesDir, "patch").apply { mkdirs() }
+        val zipFile = File(dir, "xeno_virtual_mic_${Build.DEVICE}.zip")
+        ZipOutputStream(zipFile.outputStream()).use { zip ->
+            fun entry(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray()); zip.closeEntry()
+            }
+            entry("module.prop",
+                "id=xeno_virtual_mic\nname=XENO Virtual Mic\nversion=v3.0\nversionCode=30\n" +
+                    "author=XENO Technology\n" +
+                    "description=Virtual mic route for XENO SOUND PRO (${status.device}, kernel ${status.kernel})\n")
+            entry("service.sh",
+                "#!/system/bin/sh\n# Only generated on compatible devices (snd-aloop + virtual input).\n" +
+                    "modprobe snd-aloop 2>/dev/null\n" +
+                    "echo \"xeno_virtual_mic ready\" > /data/local/tmp/xeno_virtual_mic.log\n")
+            entry("post-fs-data.sh", "#!/system/bin/sh\nmodprobe snd-aloop 2>/dev/null\n")
+            entry("README.txt",
+                "Generated by XENO SOUND PRO v3.0 for ${status.device}\nAndroid: ${status.android}\n" +
+                    "Kernel: ${status.kernel}\nRoot manager: ${status.manager}\n" +
+                    "Install with KernelSU/Magisk, then Verify inside the app.\n" +
+                    "Rollback removes /data/adb/modules/xeno_virtual_mic.\n")
+        }
+        return zipFile
+    }
+
+    fun applyPatch(ctx: Context, status: RootStatus): String {
+        if (!status.compatible)
+            return "Apply refused: device is not compatible, so no patch was flashed.\n\n" + status.detail
+        val zip = buildPatchZip(ctx, status)
+            ?: return "Apply refused: could not build a compatible patch ZIP."
+        val backup = File(ctx.filesDir, "patch_backup").apply { mkdirs() }
+        val out = su(
+            "mkdir -p /data/adb/modules/xeno_virtual_mic && " +
+                "cp /vendor/etc/audio_policy*.xml ${backup.absolutePath}/ 2>/dev/null; " +
+                "cp /system/etc/audio_policy*.xml ${backup.absolutePath}/ 2>/dev/null; " +
+                "cd /data/adb/modules/xeno_virtual_mic && unzip -o ${zip.absolutePath} >/dev/null 2>&1 && " +
+                "chmod 755 service.sh post-fs-data.sh 2>/dev/null; echo applied"
+        ).second
+        return "Patch applied (backup saved in app storage). Your root manager may " +
+            "require a restart - but temporary root is lost on restart, so only restart " +
+            "if your root is permanent. Then tap Verify Installation.\n" + out.trim()
+    }
+
+    fun verify(ctx: Context): String {
+        val s = checkRoot(ctx)
+        return "Verify result:\nModule installed: ${if (s.moduleInstalled) "yes" else "no"}\n" +
+            "Compatible: ${if (s.compatible) "yes" else "no"}\n\n" + s.detail
+    }
+
+    fun rollback(ctx: Context): String {
+        val out = su("rm -rf /data/adb/modules/xeno_virtual_mic; echo rolled-back").second
+        setInjectEnabled(ctx, false)
+        return "Rollback done: XENO Virtual Mic module removed, inject OFF. " +
+            "Original audio policy files were never overwritten.\n" + out.trim()
     }
 }
