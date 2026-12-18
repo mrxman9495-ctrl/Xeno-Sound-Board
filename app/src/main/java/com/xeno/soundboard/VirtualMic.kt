@@ -116,7 +116,7 @@ object VirtualMicEngine {
                     log("INJECT step 4/5: waiting READY (${(i + 1) / 2}s) last error=" +
                         e.javaClass.simpleName + ": " + (e.message ?: ""))
                     su("cat /data/local/tmp/xeno_vmic.log 2>/dev/null").second
-                        .lineSequence().filter { it.isNotBlank() }.takeLast(6)
+                        .lineSequence().filter { it.isNotBlank() }.toList().takeLast(6)
                         .forEach { log("  daemon: $it") }
                 }
             }
