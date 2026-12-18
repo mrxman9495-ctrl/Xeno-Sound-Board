@@ -29,7 +29,7 @@ import android.view.ViewOutlineProvider
  */
 class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> Unit = {}) {
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var bubble: TextView? = null
+    private var bubble: View? = null
     private var panel: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
@@ -60,29 +60,37 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         if (prev != null && prev !== this) prev.hide()
         active = this
         if (bubble != null) return
-        // v4.5: NO round ball. Small XENO name tab pinned top-center,
-        // out of the middle of the game. Tap only opens the window;
-        // it never auto-opens and is not draggable into gameplay area.
-        val b = TextView(ctx).apply {
-            text = "XENO"
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            letterSpacing = 0.15f
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadii = floatArrayOf(0f,0f,0f,0f,dp(10).toFloat(),dp(10).toFloat(),dp(10).toFloat(),dp(10).toFloat())
-                setColor(0xE60A0E18.toInt())
-                setStroke(dp(1), neon)
-            }
+        // v4.6: NO round ball, NO plain text. Premium XENO logo tab
+        // (user's own logo) pinned top-center, out of the middle of the
+        // game. Tap only opens the window; never auto-opens.
+        val logoShape = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(0f,0f,0f,0f,dp(12).toFloat(),dp(12).toFloat(),dp(12).toFloat(),dp(12).toFloat())
+            setColor(0xF20A0E18.toInt())
+            setStroke(dp(1), neon)
+        }
+        val b = android.widget.FrameLayout(ctx).apply {
+            background = logoShape
             elevation = dp(8).toFloat()
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(12).toFloat())
+                }
+            }
             contentDescription = "XENO SOUND PRO - tap to open"
             setOnClickListener { togglePanel() }
             setOnLongClickListener { closeFully(); true }
+            addView(ImageView(ctx).apply {
+                setImageResource(R.drawable.xeno_logo)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT)
+            })
         }
         val params = WindowManager.LayoutParams(
-            dp(72), dp(26), overlayType(),
+            dp(84), dp(32), overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {

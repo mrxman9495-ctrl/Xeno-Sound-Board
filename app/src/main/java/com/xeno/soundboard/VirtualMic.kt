@@ -110,10 +110,27 @@ object VirtualMicEngine {
             log("MIC STATUS: NOT READY - copy failed")
             return lastError
         }
+        // v4.6: resolve Free Fire UIDs and pass them to the daemon.
+        // Preset-only matching did not reroute FF capture on this phone
+        // (clip PCM queued, engineRunning=true, teammate heard nothing),
+        // so the daemon also registers UID-targeted injector mixes
+        // (the AOSP VirtualAudioSession shape): ANY capture by the game
+        // UID gets the injection feed, whatever preset/device it asks.
+        val ffUids = GameDetect.ffPackages.mapNotNull { pkg ->
+            try { pkg to ctx.packageManager.getApplicationInfo(pkg, 0).uid }
+            catch (_: Exception) { null }
+        }
+        log("INJECT target game uids: " +
+            if (ffUids.isEmpty()) "none installed (preset mix only)"
+            else ffUids.joinToString(", ") { it.first + "=" + it.second })
+        if (XenoAccessibilityService.gameForeground) {
+            log("INJECT NOTE: Free Fire already open - after READY toggle team mic OFF then ON (or reopen game) so its capture reroutes to injector")
+        }
+        val ffUidArg = ffUids.joinToString(",") { it.second.toString() }.ifEmpty { "-" }
         val launch = su(
             "rm -f /data/local/tmp/xeno_vmic.log; " +
             "CLASSPATH=/data/local/tmp/xeno_vmic.apk setsid app_process /system/bin --nice-name=xeno_vmic " +
-            "com.xeno.soundboard.InjectorMain $PORT " + android.os.Process.myUid() + " " +
+            "com.xeno.soundboard.InjectorMain $PORT " + android.os.Process.myUid() + " " + ffUidArg + " " +
             "</dev/null >/data/local/tmp/xeno_vmic.log 2>&1 & echo \$! >/data/local/tmp/xeno_vmic.pid; " +
             "echo DAEMON_PID=\$(cat /data/local/tmp/xeno_vmic.pid); sleep 1; " +
             "kill -0 \$(cat /data/local/tmp/xeno_vmic.pid) 2>/dev/null && echo DAEMON_ALIVE || echo DAEMON_DEAD; " +
@@ -233,11 +250,19 @@ object VirtualMicEngine {
     /** Terminal diagnostic: who is recording (preset/uid) right now. */
     fun dumpAudioDiag(tag: String) {
         Thread {
-            val out = su("dumpsys audio 2>/dev/null | grep -iE 'record|preset|source|uid|package|inject|loopback' | head -60").second
+            // v4.6: old grep matched playback history first and head -60
+            // cut off before the recording section, so the log never
+            // showed who is actually capturing (preset/uid/device).
+            // Pull ONLY recording-client lines + dynamic mix state.
+            val rec = su("dumpsys audio 2>/dev/null | grep -iE 'AudioRecordingConfiguration|RecordMonitorClient' | head -20").second
+            val mixes = su("dumpsys media.audio_policy 2>/dev/null | grep -iE 'mix|inject|loopback|remote_submix' | head -25").second
             TerminalLog.add("DIAG $tag recording clients:")
-            out.lineSequence().filter { it.isNotBlank() }.take(40)
-                .forEach { TerminalLog.add("  diag: " + it.trim().take(160)) }
-            if (out.isBlank()) TerminalLog.add("  diag: (dumpsys audio empty/blocked)")
+            rec.lineSequence().filter { it.isNotBlank() }.take(20)
+                .forEach { TerminalLog.add("  diag-rec: " + it.trim().take(200)) }
+            if (rec.isBlank()) TerminalLog.add("  diag-rec: (no recording client visible - game mic may be OFF)")
+            mixes.lineSequence().filter { it.isNotBlank() }.take(25)
+                .forEach { TerminalLog.add("  diag-mix: " + it.trim().take(200)) }
+            if (mixes.isBlank()) TerminalLog.add("  diag-mix: (audio_policy dump empty/blocked)")
         }.apply { isDaemon = true; start() }
     }
 
@@ -316,7 +341,7 @@ object VirtualMicEngine {
                     for (i in 0 until frame) {
                         var v = if (i < micN) micBuf[i].toInt() else 0
                         val clipSample = nextClipSample()
-                        if (clipSample != null) v += (clipSample * clipVolume).toInt()
+                        if (clipSample != null) v += (clipSample * clipVolume * 1.4f).toInt() // v4.6 clip gain so voice-chat processing does not bury it
                         val sample = v.coerceIn(-32768, 32767).toShort()
                         if (kotlin.math.abs(sample.toInt()) > peak) peak = kotlin.math.abs(sample.toInt())
                         bb.putShort(sample); bb.putShort(sample) // mono -> stereo
@@ -495,18 +520,24 @@ object InjectorMain {
     fun main(args: Array<String>) {
         val port = args.firstOrNull()?.toIntOrNull() ?: 49321
         val appUid = args.getOrNull(1)?.toIntOrNull() ?: -1
-        dlog("INJECTOR_MAIN start port=$port uid=" + android.os.Process.myUid() + " excludeAppUid=$appUid")
+        val targetUids = (args.getOrNull(2) ?: "").split(",")
+            .mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }
+        dlog("INJECTOR_MAIN start port=$port uid=" + android.os.Process.myUid() +
+            " excludeAppUid=$appUid targetUids=$targetUids")
         try { android.os.Looper.prepareMainLooper() } catch (_: Exception) {}
         try {
-            val track = createInjectorTrack(appUid)
-            if (track == null) {
+            val tracks = createInjectorTracks(appUid, targetUids)
+            if (tracks.isEmpty()) {
                 dlog("INJECTOR FAILED: injection track could not be created")
                 return
             }
-            track.play()
-            dlog("INJECTOR track playing state=" + track.playState + " session=" + track.audioSessionId)
+            tracks.forEachIndexed { i, t ->
+                t.play()
+                dlog("INJECTOR track[$i] playing state=" + t.playState + " session=" + t.audioSessionId)
+            }
+            val track = tracks[0]
             val server = ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1"))
-            dlog("INJECTOR_READY tracks=1 port=$port")
+            dlog("INJECTOR_READY tracks=" + tracks.size + " port=$port")
             // Heartbeat so app can tell daemon alive vs dead.
             Thread {
                 while (true) {
@@ -520,7 +551,7 @@ object InjectorMain {
                 clientOut = client.getOutputStream()
                 try {
                     synchronized(clientOut!!) {
-                        clientOut!!.write("READY tracks=1 port=$port\n".toByteArray())
+                        clientOut!!.write(("READY tracks=" + tracks.size + " port=$port\n").toByteArray())
                         while (true) {
                             val line = pendingLog.poll() ?: break
                             clientOut!!.write(("LOG " + line + "\n").toByteArray())
@@ -545,8 +576,15 @@ object InjectorMain {
                         // socket reads, app writes backed up and the feed
                         // died before Free Fire ever captured. Drop stale
                         // silence instead; fresh audio flows when FF records.
-                        val w = track.write(buf, 0, n, AudioTrack.WRITE_NON_BLOCKING)
-                        if (w < n) dropped += (n - w.coerceAtLeast(0))
+                        // Write to EVERY injector track (preset mix +
+                        // per-game-UID mixes). NON_BLOCKING so a mix no
+                        // app is capturing can never stall the feed.
+                        var best = 0
+                        for (t in tracks) {
+                            val w = t.write(buf, 0, n, AudioTrack.WRITE_NON_BLOCKING)
+                            if (w > best) best = w
+                        }
+                        if (best < n) dropped += (n - best.coerceAtLeast(0))
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 5000) {
                             lastReport = now
@@ -569,7 +607,7 @@ object InjectorMain {
         }
     }
 
-    private fun createInjectorTrack(appUid: Int): AudioTrack? {
+    private fun createInjectorTracks(appUid: Int, targetUids: List<Int>): List<AudioTrack> {
         val ruleClass = Class.forName("android.media.audiopolicy.AudioMixingRule")
         val ruleBuilderClass = Class.forName("android.media.audiopolicy.AudioMixingRule\$Builder")
         val mixClass = Class.forName("android.media.audiopolicy.AudioMix")
@@ -581,53 +619,79 @@ object InjectorMain {
         val ruleMatchUid = ruleClass.getField("RULE_MATCH_UID").getInt(null)
         val mixRoleInjector = ruleClass.getField("MIX_ROLE_INJECTOR").getInt(null)
         val routeLoopBack = mixClass.getField("ROUTE_FLAG_LOOP_BACK").getInt(null)
+        val notifyActivity = try { mixClass.getField("CALLBACK_FLAG_NOTIFY_ACTIVITY").getInt(null) } catch (_: Exception) { 1 }
 
-        val ruleBuilder = ruleBuilderClass.getDeclaredConstructor().newInstance()
-        ruleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
-            .invoke(ruleBuilder, mixRoleInjector)
-        // Every capture preset a game/voice app may record with, in ONE rule.
-        val presets = intArrayOf(
-            MediaRecorder.AudioSource.DEFAULT,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.CAMCORDER,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.UNPROCESSED,
-            MediaRecorder.AudioSource.VOICE_PERFORMANCE,
-        )
-        for (preset in presets) {
-            val attrBuilder = AudioAttributes.Builder()
-            AudioAttributes.Builder::class.java
-                .getMethod("setCapturePreset", Int::class.javaPrimitiveType)
-                .invoke(attrBuilder, preset)
-            ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
-                .invoke(ruleBuilder, ruleMatchPreset, attrBuilder.build())
+        fun buildRule(configure: (Any) -> Unit): Any {
+            val b = ruleBuilderClass.getDeclaredConstructor().newInstance()
+            ruleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
+                .invoke(b, mixRoleInjector)
+            configure(b)
+            return ruleBuilderClass.getMethod("build").invoke(b)
         }
-        // Never inject into our own app's mic capture: the mixer records the
-        // real wired-headset mic and must not hear its own injection.
-        if (appUid > 0) {
-            try {
-                ruleBuilderClass.getMethod("excludeMixRule", Int::class.javaPrimitiveType, Any::class.java)
-                    .invoke(ruleBuilder, ruleMatchUid, appUid)
-                dlog("INJECTOR excluded app uid=$appUid")
-            } catch (e: Exception) {
-                dlog("INJECTOR excludeMixRule FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+        fun addRule(b: Any, rule: Int, value: Any) {
+            ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
+                .invoke(b, rule, value)
+        }
+
+        // Mix 1: every capture preset (general voice apps), own UID excluded
+        // so the mixer never hears its own injection.
+        val presetRule = buildRule { b ->
+            val presets = intArrayOf(
+                MediaRecorder.AudioSource.DEFAULT,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.UNPROCESSED,
+                MediaRecorder.AudioSource.VOICE_PERFORMANCE,
+            )
+            for (preset in presets) {
+                val attrBuilder = AudioAttributes.Builder()
+                AudioAttributes.Builder::class.java
+                    .getMethod("setCapturePreset", Int::class.javaPrimitiveType)
+                    .invoke(attrBuilder, preset)
+                addRule(b, ruleMatchPreset, attrBuilder.build())
+            }
+            if (appUid > 0) {
+                try {
+                    ruleBuilderClass.getMethod("excludeMixRule", Int::class.javaPrimitiveType, Any::class.java)
+                        .invoke(b, ruleMatchUid, appUid)
+                    dlog("INJECTOR excluded app uid=$appUid")
+                } catch (e: Exception) {
+                    dlog("INJECTOR excludeMixRule FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+                }
             }
         }
-        val rule = ruleBuilderClass.getMethod("build").invoke(ruleBuilder)
+        val rules = mutableListOf("preset" to presetRule)
+        // Mix 2..n: UID-targeted injector per game (AOSP
+        // VirtualAudioSession shape). v4.5 preset-only mix registered
+        // fine and PCM flowed, but Free Fire capture was never rerouted
+        // to it (teammate heard nothing). UID match reroutes ANY capture
+        // by the game, whatever preset/device/OpenSL path it uses.
+        for (uid in targetUids) {
+            try {
+                rules.add("uid=$uid" to buildRule { b -> addRule(b, ruleMatchUid, uid) })
+            } catch (e: Exception) {
+                dlog("INJECTOR uid rule FAIL uid=$uid ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+            }
+        }
 
-        // Stereo like VirtuMic default; AudioFlinger downmixes to mono for
-        // apps recording mono.
         val format = AudioFormat.Builder()
             .setSampleRate(VirtualMicEngine.SAMPLE_RATE)
             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .build()
-        val mixBuilder = mixBuilderClass.getDeclaredConstructor(ruleClass).newInstance(rule)
-        mixBuilderClass.getMethod("setFormat", AudioFormat::class.java).invoke(mixBuilder, format)
-        mixBuilderClass.getMethod("setRouteFlags", Int::class.javaPrimitiveType)
-            .invoke(mixBuilder, routeLoopBack)
-        val mix = mixBuilderClass.getMethod("build").invoke(mixBuilder)
+        fun buildMix(rule: Any): Any {
+            val mb = mixBuilderClass.getDeclaredConstructor(ruleClass).newInstance(rule)
+            mixBuilderClass.getMethod("setFormat", AudioFormat::class.java).invoke(mb, format)
+            mixBuilderClass.getMethod("setRouteFlags", Int::class.javaPrimitiveType)
+                .invoke(mb, routeLoopBack)
+            try {
+                mixBuilderClass.getMethod("setCallbackFlags", Int::class.javaPrimitiveType)
+                    .invoke(mb, notifyActivity)
+            } catch (_: Exception) {}
+            return mixBuilderClass.getMethod("build").invoke(mb)
+        }
 
         var sysCtx: Context? = null
         try {
@@ -638,46 +702,87 @@ object InjectorMain {
         } catch (e: Exception) {
             dlog("INJECTOR systemContext FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
         }
-        val policyBuilder = try {
-            policyBuilderClass.getDeclaredConstructor(Context::class.java).newInstance(sysCtx)
-        } catch (_: Exception) {
-            policyBuilderClass.getDeclaredConstructor().newInstance()
-        }
-        try {
-            policyBuilderClass.getMethod("setLooper", android.os.Looper::class.java)
-                .invoke(policyBuilder, android.os.Looper.getMainLooper())
-        } catch (_: Exception) {}
-        policyBuilderClass.getMethod("addMix", mixClass).invoke(policyBuilder, mix)
-        val policy = policyBuilderClass.getMethod("build").invoke(policyBuilder)
 
-        // Instance registerAudioPolicy via system-context AudioManager first
-        // (VirtuMic shape); static variant only as fallback.
-        var registerResult: Int? = null
-        try {
-            val am = sysCtx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (am != null) {
-                registerResult = AudioManager::class.java
-                    .getMethod("registerAudioPolicy", policyClass).invoke(am, policy) as? Int
-                dlog("INJECTOR registerAudioPolicy(instance)=$registerResult")
+        fun register(mixes: List<Pair<String, Any>>): Pair<Any, List<AudioTrack>>? {
+            val policyBuilder = try {
+                policyBuilderClass.getDeclaredConstructor(Context::class.java).newInstance(sysCtx)
+            } catch (_: Exception) {
+                policyBuilderClass.getDeclaredConstructor().newInstance()
             }
-        } catch (e: Exception) {
-            dlog("INJECTOR registerAudioPolicy(instance) FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
-        }
-        if (registerResult == null || registerResult != 0) {
             try {
-                registerResult = AudioManager::class.java
-                    .getMethod("registerAudioPolicyStatic", policyClass).invoke(null, policy) as? Int
-                dlog("INJECTOR registerAudioPolicyStatic=$registerResult")
+                policyBuilderClass.getMethod("setLooper", android.os.Looper::class.java)
+                    .invoke(policyBuilder, android.os.Looper.getMainLooper())
+            } catch (_: Exception) {}
+            // Mix-state listener: log when a mix goes ACTIVE = a capture
+            // (the game) actually matched the injector. This is the proof
+            // line missing in v4.5 logs.
+            try {
+                val listenerClass = Class.forName(
+                    "android.media.audiopolicy.AudioPolicy\$AudioPolicyStatusListener")
+                val listener = java.lang.reflect.Proxy.newProxyInstance(
+                    listenerClass.classLoader, arrayOf(listenerClass)) { _, method, margs ->
+                    if (method.name == "onMixStateUpdate") {
+                        dlog("INJECTOR MIX STATE mix=" + margs?.getOrNull(0) +
+                            " state=" + margs?.getOrNull(1) + " (2=active/capturing)")
+                    }
+                    null
+                }
+                policyBuilderClass.getMethod("setStatusListener", listenerClass)
+                    .invoke(policyBuilder, listener)
+                dlog("INJECTOR mix-state listener ON")
             } catch (e: Exception) {
-                dlog("INJECTOR registerAudioPolicyStatic FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
-                return null
+                dlog("INJECTOR mix-state listener unavailable: ${e.cause?.message ?: e.message}")
             }
+            for ((_, mix) in mixes) {
+                policyBuilderClass.getMethod("addMix", mixClass).invoke(policyBuilder, mix)
+            }
+            val policy = policyBuilderClass.getMethod("build").invoke(policyBuilder)
+            var registerResult: Int? = null
+            try {
+                val am = sysCtx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (am != null) {
+                    registerResult = AudioManager::class.java
+                        .getMethod("registerAudioPolicy", policyClass).invoke(am, policy) as? Int
+                    dlog("INJECTOR registerAudioPolicy(instance)=" + registerResult +
+                        " mixes=" + mixes.joinToString(",") { it.first })
+                }
+            } catch (e: Exception) {
+                dlog("INJECTOR registerAudioPolicy(instance) FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+            }
+            if (registerResult == null || registerResult != 0) {
+                try {
+                    registerResult = AudioManager::class.java
+                        .getMethod("registerAudioPolicyStatic", policyClass).invoke(null, policy) as? Int
+                    dlog("INJECTOR registerAudioPolicyStatic=$registerResult")
+                } catch (e: Exception) {
+                    dlog("INJECTOR registerAudioPolicyStatic FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+                    return null
+                }
+            }
+            if (registerResult != 0) return null
+            val tracks = mixes.mapNotNull { (name, mix) ->
+                try {
+                    val t = policyClass.getMethod("createAudioTrackSource", mixClass)
+                        .invoke(policy, mix) as? AudioTrack
+                    dlog("INJECTOR track created mix=$name ok=" + (t != null))
+                    t
+                } catch (e: Exception) {
+                    dlog("INJECTOR createAudioTrackSource FAIL mix=$name ${e.cause?.message ?: e.message}")
+                    null
+                }
+            }
+            return if (tracks.isEmpty()) null else policy to tracks
         }
-        if (registerResult != 0) return null
-        // Keep policy referenced for daemon lifetime.
-        policyRef = policy
-        return policyClass.getMethod("createAudioTrackSource", mixClass)
-            .invoke(policy, mix) as? AudioTrack
+
+        val allMixes = rules.map { (name, rule) -> name to buildMix(rule) }
+        val result = register(allMixes) ?: run {
+            if (allMixes.size > 1) {
+                dlog("INJECTOR multi-mix register failed, falling back to preset mix only")
+                register(listOf(allMixes[0]))
+            } else null
+        } ?: return emptyList()
+        policyRef = result.first
+        return result.second
     }
 
     @Volatile private var policyRef: Any? = null
