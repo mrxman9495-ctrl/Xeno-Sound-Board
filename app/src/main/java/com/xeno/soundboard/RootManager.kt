@@ -137,7 +137,13 @@ object RootManager {
         }
         setRootGranted(ctx, true)
 
-        val tinymix = su("which tinymix; ls /system/bin/tinymix /vendor/bin/tinymix 2>/dev/null")
+        // Bundled native tinymix (arm64, built in CI from native/xeno_tinymix.c)
+        val bundledTinymix = try {
+            val f = File(ctx.filesDir, "tinymix")
+            ctx.assets.open("tinymix").use { input -> f.outputStream().use { input.copyTo(it) } }
+            f.setExecutable(true); f.exists() && f.length() > 0
+        } catch (_: Exception) { false }
+        val tinymix = bundledTinymix || su("which tinymix; ls /system/bin/tinymix /vendor/bin/tinymix 2>/dev/null")
             .second.contains("tinymix")
         val alsaOut = su(
             "cat /proc/asound/cards 2>/dev/null; ls /dev/snd 2>/dev/null; " +
@@ -157,7 +163,7 @@ object RootManager {
         val missing = mutableListOf<String>()
         if (!alsaLoopback) missing.add("Kernel ALSA loopback (snd-aloop) is missing - CONFIG_SND_ALOOP is not enabled in this kernel and no aloop module was found")
         if (!loopbackHint) missing.add("No virtual/loopback microphone input in the audio policy/HAL - no virtual input a game can select as its microphone")
-        if (!tinymix) missing.add("tinymix is missing - audio HAL mixer control is unavailable")
+        if (!tinymix) missing.add("tinymix is missing - audio HAL mixer control is unavailable (not needed for remote_submix route)")
         if (!moduleInstalled) missing.add("XENO Virtual Mic module is not installed")
 
         val compatible = alsaLoopback && loopbackHint
@@ -167,7 +173,7 @@ object RootManager {
             append("ALSA loopback (snd-aloop): ${if (alsaLoopback) "present" else "MISSING"}\n")
             append("Virtual/loopback mic input: ${if (loopbackHint) "present" else "MISSING"}\n")
             append("remote_submix: ${if (remoteSubmix) "present (games do not select it as mic)" else "missing"}\n")
-            append("tinymix: ${if (tinymix) "present" else "MISSING"}\n")
+            append("tinymix: ${if (tinymix) "present (bundled native arm64)" else "MISSING"}\n")
             append("XENO Virtual Mic module: ${if (moduleInstalled) "installed" else "not installed"}\n\n")
             if (compatible) {
                 append("COMPATIBLE: this device has the pieces a virtual mic needs. " +
