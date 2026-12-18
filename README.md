@@ -1,12 +1,13 @@
-# XENO SOUND PRO v2.0
+# XENO SOUND PRO v2.1
 
 Premium gaming soundboard for Free Fire / Free Fire MAX by XENO Technology.
 Black obsidian + graphite theme, neon-blue RGB accents, glassmorphism cards,
 vector icons (no emoji navigation), smooth press animations.
 
 ## Library (custom clips first)
-- No preset TTS/voice lines (removed at user request). Only 24 original
-  synthesized tones/laughs/reactions are preloaded.
+- No preset sounds at all: library starts completely empty, no bundled
+  audio. User imports his own custom clips only. Upgrading purges all
+  preset pads from older versions, imported clips are kept.
 - Bulk custom import, easy and persistent after restart:
   - Multi-select audio files (MP3/WAV/OGG/M4A/AAC/FLAC)
   - Whole folder import (recursive) for downloaded clips

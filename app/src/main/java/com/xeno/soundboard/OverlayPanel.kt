@@ -259,7 +259,7 @@ class OverlayPanel(private val ctx: Context) {
             val cellW = dp(if (landscape) 118 else 104)
             if (shown.isEmpty()) {
                 grid.addView(TextView(ctxLocal).apply {
-                    text = "এই category-তে clip নাই"
+                    text = if (pads.isEmpty()) "Library খালি — app থেকে clip import করো" else "এই category-তে clip নাই"
                     setTextColor(0xFF8FA8C8.toInt()); textSize = 13f
                     setPadding(dp(8), dp(16), dp(8), dp(16))
                 })

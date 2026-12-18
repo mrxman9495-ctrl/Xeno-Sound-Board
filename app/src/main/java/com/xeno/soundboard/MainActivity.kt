@@ -326,7 +326,7 @@ class MainActivity : Activity() {
         grid.removeAllViews()
         val shown = filteredPads()
         if (shown.isEmpty()) {
-            grid.addView(label("কোনো clip পাওয়া যায় নাই। Import করে যোগ করো।", 14f, muted))
+            grid.addView(label(if (pads.isEmpty()) "Library খালি — কোনো preset sound নাই।\nউপরের Import Audio / Folder Import দিয়ে তোমার clip যোগ করো।" else "কোনো clip পাওয়া যায় নাই। Import করে যোগ করো।", 15f, neon))
             return
         }
         val screenW = resources.displayMetrics.widthPixels
@@ -533,7 +533,7 @@ class MainActivity : Activity() {
         contentBox.addView(label(
             "তোমার download করা clip নিজে যোগ করো: একসাথে অনেক file, পুরা folder, " +
                 "অথবা zip sound pack — সব category অনুযায়ী সাজানো যাবে, restart-এর পরেও থাকবে। " +
-                "Preset voice line রাখা হয় নাই, শুধু synthesized tone/laugh আছে।",
+                "কোনো preset sound রাখা হয় নাই — library খালি, শুধু তোমার import করা clip থাকবে।",
             13f, muted
         ))
         contentBox.addView(actionButton("Folder Import করো (সব audio একসাথে)", R.drawable.ic_folder, true) { pickFolder() })
@@ -545,10 +545,10 @@ class MainActivity : Activity() {
 
         contentBox.addView(label("About", 17f, neon, bold = true))
         contentBox.addView(label(
-            "XENO SOUND PRO v2.0 by XENO Technology\n" +
+            "XENO SOUND PRO v2.1 by XENO Technology\n" +
                 "Custom clip library: নিজের download করা clip bulk import করো (file/folder/zip pack), " +
                 "category/search/favorite দিয়ে সাজাও, floating panel-এ বাজাও। " +
-                "শুধু synthesized tone/laugh preset আছে, কোনো voice line bundle করা নাই।\n" +
+                "কোনো preset/bundled sound নাই — শুধু তোমার import করা clip।\n" +
                 "Android 10+ • Debug-signed build",
             13f, muted
         ))
