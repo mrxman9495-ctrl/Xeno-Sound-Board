@@ -1,0 +1,6 @@
+id=xeno_virtual_mic
+name=XENO Virtual Mic (Experimental)
+version=v1.0
+versionCode=1
+author=XENO
+description=Best-effort ALSA loopback loader for XENO SOUND PRO virtual mic. Only works if kernel has snd-aloop and audio HAL exposes loopback capture. No game modification, no anti-cheat bypass.

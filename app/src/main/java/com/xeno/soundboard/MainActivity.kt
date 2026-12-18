@@ -5,17 +5,25 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.GridLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -27,89 +35,484 @@ import java.io.File
 class MainActivity : Activity() {
 
     private lateinit var pads: MutableList<Pad>
-    private lateinit var grid: GridLayout
-    private lateinit var status: TextView
+    private lateinit var contentBox: LinearLayout
+    private lateinit var navBox: LinearLayout
+    private var gridBox: GridLayout? = null
+    private var statusView: TextView? = null
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
     private var rootMode = false
+    private var tab = "library"
+    private var selectedCategory: String = Categories.ALL
+    private var searchQuery: String = ""
+    private var pendingThumbPad: Pad? = null
 
-    private val gold = 0xFFFFC94D.toInt()
-    private val cyan = 0xFF22D3EE.toInt()
-    private val navy = 0xFF070B18.toInt()
-    private val card = 0xFF0E1730.toInt()
+    private val neon = 0xFF00C8FF.toInt()
+    private val blue = 0xFF2E7DFF.toInt()
+    private val obsidian = 0xFF05070D.toInt()
+    private val graphite = 0xCC11161F.toInt()
+    private val muted = 0xFF8FA8C8.toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pads = PadStore.load(this)
-        buildUi()
+        buildShell()
+        showTab("library")
     }
 
-    private fun bg(color: Int, radius: Float = 28f, stroke: Int = cyan): GradientDrawable =
+    override fun onResume() {
+        super.onResume()
+        SoundEngine.onStatusChanged = { runOnUiThread { refreshGrid() } }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun glass(radius: Int = 20, fill: Int = graphite, stroke: Int = neon): GradientDrawable =
         GradientDrawable().apply {
-            cornerRadius = radius
-            setColor(color)
-            setStroke(2, stroke)
+            cornerRadius = dp(radius).toFloat()
+            setColor(fill)
+            setStroke(dp(1), stroke)
         }
 
-    private fun label(text: String, size: Float = 15f, color: Int = Color.WHITE): TextView =
+    private fun label(text: String, size: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false): TextView =
         TextView(this).apply {
             this.text = text; textSize = size; setTextColor(color)
-            setPadding(0, 10, 0, 6)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(6), 0, dp(4))
         }
 
-    private fun actionButton(text: String, onClick: () -> Unit): Button =
+    private fun actionButton(text: String, iconRes: Int = 0, primary: Boolean = false, onClick: () -> Unit): Button =
         Button(this).apply {
             this.text = text; isAllCaps = false
-            setTextColor(navy); textSize = 14f
-            background = bg(gold, 24f, gold)
+            textSize = 14f
+            setTextColor(if (primary) 0xFF04121F.toInt() else Color.WHITE)
+            if (primary) typeface = Typeface.DEFAULT_BOLD
+            background = if (primary) GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(neon, blue)
+            ).apply { cornerRadius = dp(16).toFloat() }
+            else glass(16, 0xCC0D1626.toInt(), neon)
+            if (iconRes != 0) {
+                setCompoundDrawablesWithIntrinsicBounds(iconRes, 0, 0, 0)
+                compoundDrawablePadding = dp(8)
+            }
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 6, 0, 6) }
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
+            ).apply { setMargins(0, dp(5), 0, dp(5)) }
         }
 
-    private fun buildUi() {
+    private fun buildShell() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 40, 36, 40)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF05070F.toInt(), 0xFF0A1430.toInt(), 0xFF071E2B.toInt())
+                intArrayOf(0xFF05070D.toInt(), 0xFF0A0F1A.toInt(), 0xFF06121F.toInt())
             )
         }
+        contentBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+        }
+        val scroll = ScrollView(this).apply {
+            addView(contentBox)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        root.addView(scroll)
 
-        // Premium glass header card with separate XENO Sound Board logo
+        navBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(6), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(0xF20A0E18.toInt())
+                setStroke(dp(1), 0xFF12314A.toInt())
+            }
+        }
+        root.addView(navBox)
+        setContentView(root)
+        refreshNav()
+    }
+
+    private fun refreshNav() {
+        navBox.removeAllViews()
+        val items = listOf(
+            Triple("library", "Library", R.drawable.ic_library),
+            Triple("favorites", "Favorites", R.drawable.ic_star),
+            Triple("gaming", "Gaming", R.drawable.ic_game),
+            Triple("settings", "Settings", R.drawable.ic_settings)
+        )
+        for ((key, text, icon) in items) {
+            val selected = tab == key
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(6), dp(6), dp(4))
+                background = if (selected) glass(14, 0xCC0D2438.toInt(), neon) else null
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { showTab(key) }
+            }
+            item.addView(ImageView(this).apply {
+                setImageResource(icon)
+                alpha = if (selected) 1f else 0.55f
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+            })
+            item.addView(TextView(this).apply {
+                this.text = text; textSize = 12f
+                setTextColor(if (selected) neon else muted)
+                gravity = Gravity.CENTER
+            })
+            navBox.addView(item)
+        }
+    }
+
+    private fun showTab(key: String) {
+        tab = key
+        if (key == "favorites") selectedCategory = Categories.FAVORITES
+        if (key == "library" && selectedCategory == Categories.FAVORITES) {
+            selectedCategory = Categories.ALL
+        }
+        refreshNav()
+        contentBox.removeAllViews()
+        gridBox = null
+        when (key) {
+            "library", "favorites" -> buildLibrary()
+            "gaming" -> buildGaming()
+            else -> buildSettings()
+        }
+    }
+
+    private fun headerCard(): View {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(30, 26, 30, 26)
-            background = GradientDrawable().apply {
-                cornerRadius = 40f
-                setColor(0xCC101C3D.toInt())
-                setStroke(2, gold)
-            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = glass(24, 0xCC0B1424.toInt(), neon)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 18) }
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+            elevation = dp(10).toFloat()
         }
-        header.addView(android.widget.ImageView(this).apply {
+        header.addView(ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams(150, 150).apply { setMargins(0, 0, 26, 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+                .apply { setMargins(0, 0, dp(14), 0) }
         })
-        val headerText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        headerText.addView(label("XENO", 15f, cyan).apply { letterSpacing = 0.35f })
-        headerText.addView(label("Sound Board", 28f, gold))
-        headerText.addView(label("নিজের sound pad বানাও, game-এর উপরে floating button দিয়ে বাজাও।", 13f, 0xFFB9C6E4.toInt()))
-        header.addView(headerText)
-        root.addView(header)
-        header.alpha = 0f; header.translationY = 40f
-        header.animate().alpha(1f).translationY(0f).setDuration(550).start()
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(label("XENO", 13f, neon, bold = true).apply { letterSpacing = 0.4f })
+        texts.addView(label("SOUND PRO", 26f, Color.WHITE, bold = true))
+        texts.addView(label("Bangla viral funny library • Free Fire gaming panel", 12f, muted))
+        header.addView(texts)
+        header.alpha = 0f; header.translationY = dp(24).toFloat()
+        header.animate().alpha(1f).translationY(0f).setDuration(450).start()
+        return header
+    }
 
-        // Volume
-        root.addView(label("🔊 Volume / আওয়াজ", 15f, cyan))
-        val volBar = SeekBar(this).apply {
+    private fun buildLibrary() {
+        contentBox.addView(headerCard())
+
+        // Search
+        val search = EditText(this).apply {
+            hint = "Search clip / খুঁজো…"
+            setHintTextColor(muted)
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setSingleLine(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = glass(18, 0xCC0D1626.toInt(), 0xFF1D4E6B.toInt())
+            setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
+            compoundDrawablePadding = dp(10)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+            if (searchQuery.isNotEmpty()) setText(searchQuery)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                    searchQuery = s?.toString()?.trim() ?: ""
+                    refreshGrid()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        contentBox.addView(search)
+
+        // Category cards (horizontal)
+        val cats = listOf(Categories.ALL, Categories.FAVORITES) + PadStore.allCategories(this)
+        val cardRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (cat in cats) {
+            val count = when (cat) {
+                Categories.ALL -> pads.size
+                Categories.FAVORITES -> pads.count { it.favorite }
+                else -> pads.count { it.category == cat }
+            }
+            val selected = selectedCategory == cat
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = if (selected) GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR, intArrayOf(neon, blue)
+                ).apply { cornerRadius = dp(18).toFloat() }
+                else glass(18, 0xCC0D1626.toInt(), 0xFF1D4E6B.toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, dp(8), dp(10)) }
+                elevation = dp(6).toFloat()
+                setOnClickListener {
+                    selectedCategory = cat
+                    if (cat == Categories.FAVORITES) tab = "favorites" else if (tab == "favorites") tab = "library"
+                    showTab(tab)
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = cat; textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(if (selected) 0xFF04121F.toInt() else Color.WHITE)
+            })
+            card.addView(TextView(this).apply {
+                text = "$count clips"; textSize = 11f
+                setTextColor(if (selected) 0xFF0A2A3F.toInt() else muted)
+            })
+            cardRow.addView(card)
+        }
+        contentBox.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(cardRow)
+        })
+
+        // Quick actions
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun halfBtn(text: String, icon: Int, primary: Boolean, action: () -> Unit): Button =
+            actionButton(text, icon, primary, action).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f)
+                    .apply { setMargins(dp(3), dp(4), dp(3), dp(4)) }
+            }
+        actions.addView(halfBtn("Import Audio", R.drawable.ic_plus, true) { pickAudio() })
+        actions.addView(halfBtn("Record Voice", R.drawable.ic_mic, false) { toggleRecord() })
+        actions.addView(halfBtn("Stop", R.drawable.ic_stop, false) { SoundEngine.stop(); refreshGrid() })
+        contentBox.addView(actions)
+
+        contentBox.addView(label(
+            "Tap = play/stop • Star = favorite • Long press = rename/category/thumbnail/delete\n" +
+                "Preloaded clip গুলা original TTS/synthesized — copyrighted meme clip নিজে Import করে যোগ করো।",
+            12f, muted
+        ))
+
+        gridBox = GridLayout(this).apply { columnCount = 3 }
+        contentBox.addView(gridBox)
+        refreshGrid()
+    }
+
+    private fun filteredPads(): List<Pad> {
+        var list: List<Pad> = when (selectedCategory) {
+            Categories.ALL -> pads
+            Categories.FAVORITES -> pads.filter { it.favorite }
+            else -> pads.filter { it.category == selectedCategory }
+        }
+        if (searchQuery.isNotBlank()) {
+            val q = searchQuery.lowercase()
+            list = list.filter {
+                it.name.lowercase().contains(q) || it.category.lowercase().contains(q) ||
+                    (it.kind == "tts" && it.path.lowercase().contains(q))
+            }
+        }
+        return list
+    }
+
+    private fun refreshGrid() {
+        val grid = gridBox ?: return
+        grid.removeAllViews()
+        val shown = filteredPads()
+        if (shown.isEmpty()) {
+            grid.addView(label("কোনো clip পাওয়া যায় নাই। Import করে যোগ করো।", 14f, muted))
+            return
+        }
+        val screenW = resources.displayMetrics.widthPixels
+        val cellW = (screenW - dp(32) - dp(24)) / 3
+        for (pad in shown) {
+            grid.addView(padCard(pad, cellW))
+        }
+    }
+
+    private fun padCard(pad: Pad, cellW: Int): View {
+        val playing = SoundEngine.isPlaying(pad.id)
+        val accent = PadStore.accents[pad.color % PadStore.accents.size]
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(8))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    if (playing) 0xFF0B3550.toInt() else PadStore.colors[pad.color % PadStore.colors.size],
+                    0xCC050A14.toInt()
+                )
+            ).apply {
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(if (playing) 2 else 1), if (playing) neon else accent)
+            }
+            elevation = dp(6).toFloat()
+            layoutParams = GridLayout.LayoutParams().apply {
+                width = cellW
+                height = dp(118)
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            }
+            setOnClickListener {
+                animate().scaleX(0.94f).scaleY(0.94f).setDuration(80)
+                    .withEndAction { animate().scaleX(1f).scaleY(1f).setDuration(130).start() }
+                    .start()
+                SoundEngine.play(this@MainActivity, pad, PadStore.volume(this@MainActivity))
+                refreshGrid()
+            }
+            setOnLongClickListener { padOptions(pad); true }
+        }
+        // Top row: thumbnail / play icon + star
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (pad.thumb.isNotEmpty() && File(pad.thumb).exists()) {
+            top.addView(ImageView(this).apply {
+                try { setImageBitmap(BitmapFactory.decodeFile(pad.thumb)) } catch (_: Exception) {}
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            })
+        } else {
+            top.addView(ImageView(this).apply {
+                setImageResource(if (playing) R.drawable.ic_stop else R.drawable.ic_play)
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            })
+        }
+        top.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f)
+        })
+        top.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_star)
+            alpha = if (pad.favorite) 1f else 0.3f
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+            setOnClickListener {
+                pad.favorite = !pad.favorite
+                PadStore.save(this@MainActivity, pads)
+                refreshGrid()
+            }
+        })
+        card.addView(top)
+        card.addView(TextView(this).apply {
+            text = pad.name; textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            maxLines = 2
+            setPadding(0, dp(6), 0, 0)
+        })
+        card.addView(TextView(this).apply {
+            text = if (playing) "Playing…" else pad.category
+            textSize = 10f
+            setTextColor(if (playing) neon else muted)
+            maxLines = 1
+        })
+        return card
+    }
+
+    private fun buildGaming() {
+        contentBox.addView(headerCard())
+        contentBox.addView(label("Free Fire Gaming Mode", 20f, neon, bold = true))
+
+        val installed = GameDetect.installedGames(this)
+        val usage = GameDetect.hasUsageAccess(this)
+        val overlayOk = Settings.canDrawOverlays(this)
+        contentBox.addView(label(
+            buildString {
+                append("Game detect: ")
+                append(
+                    if (installed.isEmpty()) "Free Fire / MAX install পাওয়া যায় নাই"
+                    else installed.joinToString(", ") { GameDetect.gameLabel(it) } + " install আছে"
+                )
+                append("\nUsage Access (auto-detect): ${if (usage) "ON" else "OFF"}")
+                append("\nOverlay permission: ${if (overlayOk) "ON" else "OFF"}")
+                append("\n\nGaming panel চালু থাকলে Free Fire খুললেই panel auto-expand হবে " +
+                    "(Usage Access বা Accessibility ON থাকলে)। Panel drag, minimize, " +
+                    "category chip, favorite — সব game-এর উপর থেকেই, landscape-এও।")
+            },
+            14f, muted
+        ))
+
+        contentBox.addView(actionButton("Gaming Panel চালু করো", R.drawable.ic_game, true) { startGaming() })
+        contentBox.addView(actionButton("Gaming Panel বন্ধ করো", R.drawable.ic_close) {
+            stopService(Intent(this, OverlayService::class.java))
+            toast("Gaming panel বন্ধ")
+        })
+        contentBox.addView(actionButton("Usage Access দাও (auto game detect)", R.drawable.ic_shield) {
+            try {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                toast("XENO SOUND PRO খুঁজে Usage Access ON করো")
+            } catch (_: Exception) { toast("Settings খোলা যায় নাই") }
+        })
+        contentBox.addView(label(
+            "Accessibility দিয়ে auto-detect + panel:\n" +
+                "১. নিচের button চাপ দাও\n" +
+                "২. Settings-এ \"XENO SOUND PRO Overlay\" খুঁজো\n" +
+                "৩. ON করে Allow দাও\n" +
+                "Accessibility শুধু panel + game detect-এর জন্য — auto-click/macro/cheat নাই।",
+            13f, muted
+        ))
+        contentBox.addView(actionButton("Accessibility Settings খোলো", R.drawable.ic_settings) {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (_: Exception) { toast("Settings খোলা যায় নাই") }
+        })
+
+        // Headphone / mic honesty + root virtual mic
+        contentBox.addView(label("Headphone + Teammate Mic", 20f, neon, bold = true))
+        contentBox.addView(label(
+            "Headphone ব্যবহার করলে speaker-এর sound mic-এ যাবে না, teammate শুনবে না। " +
+                "Teammate-এর কাছে sound পাঠাতে হলে virtual mic লাগবে, যার জন্য root + " +
+                "kernel ALSA loopback (snd-aloop) + audio HAL virtual input দরকার। " +
+                "নিচে Root Mode চালু করে check করলেই app ঠিকঠাক বলে দেবে তোমার " +
+                "phone-এ কি আছে আর কি missing। Fake success দেখানো হবে না।",
+            14f, muted
+        ))
+
+        val rootSwitch = Switch(this).apply {
+            text = "Root Mode (default OFF)"
+            setTextColor(Color.WHITE); textSize = 15f
+            isChecked = rootMode
+            setOnCheckedChangeListener { _, checked ->
+                if (checked) confirmRootMode(this) else {
+                    rootMode = false
+                    statusView?.text = "Root Mode OFF"
+                }
+            }
+        }
+        contentBox.addView(rootSwitch)
+        contentBox.addView(actionButton("Root / Virtual Mic check করো", R.drawable.ic_shield) {
+            if (!rootMode) {
+                toast("আগে Root Mode ON করো")
+            } else {
+                statusView?.text = "Check হইতেছে… Superuser Allow চাইলে দাও"
+                Thread {
+                    val s = RootManager.checkRoot(this)
+                    runOnUiThread { statusView?.text = s.detail }
+                }.start()
+            }
+        })
+        contentBox.addView(actionButton("Virtual Mic Module zip বের করো (KernelSU/Magisk)", R.drawable.ic_folder) {
+            exportModuleZip()
+        })
+        statusView = label("", 13f, muted)
+        contentBox.addView(statusView)
+        contentBox.addView(label(
+            "সতর্কতা: Temporary root restart/power-off করলেই চলে যাবে। " +
+                "Module flash-এর আগে backup রাখো। Game-এ root ভুলভাবে ব্যবহার করলে " +
+                "account ban হতে পারে। এই app game memory modify করে না, anti-cheat bypass করে না।",
+            12f, 0xFFFF9E9E.toInt()
+        ))
+    }
+
+    private fun buildSettings() {
+        contentBox.addView(headerCard())
+        contentBox.addView(label("Settings", 20f, neon, bold = true))
+
+        contentBox.addView(label("Volume / আওয়াজ", 15f, neon))
+        contentBox.addView(SeekBar(this).apply {
             max = 100
             progress = (PadStore.volume(this@MainActivity) * 100).toInt()
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -119,148 +522,108 @@ class MainActivity : Activity() {
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
-        }
-        root.addView(volBar)
-
-        root.addView(actionButton("⏹ সব বন্ধ Stop All") { SoundEngine.stop() })
-
-        // Pads
-        root.addView(label("😂 Bangla Funny Voice + 🎛 Sound Pads", 16f, cyan))
-        root.addView(label("Tap = play, long press = rename/delete। নিজের clip যোগ করতে নিচে Add Audio / Record ব্যবহার করো — copyrighted clip bundle করা নাই, preset voice গুলা XENO-র original।", 13f, 0xFFB9C6E4.toInt()))
-        grid = GridLayout(this).apply { columnCount = 3 }
-        root.addView(grid)
-        refreshGrid()
-
-        root.addView(actionButton("➕ Audio file যোগ করো Add Audio") { pickAudio() })
-        root.addView(actionButton("🎙 Voice record করো Record Voice") { toggleRecord() })
-
-        // Overlay options
-        root.addView(label("🫧 Floating Overlay (game-এর উপরে)", 17f, gold))
-        root.addView(actionButton("Floating button চালু করো (Overlay permission)") { startOverlay() })
-        root.addView(actionButton("Floating button বন্ধ করো") {
-            stopService(Intent(this, OverlayService::class.java))
-            toast("Floating button বন্ধ")
         })
-        root.addView(label(
-            "Accessibility দিয়ে চালু করতে:\n" +
-            "১. নিচের button চাপ দাও\n" +
-            "২. Settings-এ \"XENO Sound Board Overlay\" খুঁজো\n" +
-            "৩. ON করে Allow দাও\n" +
-            "তাহলেই game-এর উপরে ♪ button আসবে, tap করলেই pad panel খুলবে।\n" +
-            "Accessibility শুধু overlay shortcut-এর জন্য — auto-click/macro/cheat নাই।",
-            14f, 0xFFB9C6E4.toInt()
+        contentBox.addView(actionButton("সব বন্ধ Stop All", R.drawable.ic_stop) {
+            SoundEngine.stop(); refreshGrid()
+        })
+
+        contentBox.addView(label("Bangla Voice (TTS)", 17f, neon, bold = true))
+        contentBox.addView(label(
+            "Bangla TTS clip গুলা phone-এর নিজের Bangla voice দিয়ে বলে। " +
+                "Voice না থাকলে নিচের button দিয়ে Google TTS-এ Bangla voice download করো (একবার, তারপর offline)।",
+            13f, muted
         ))
-        root.addView(actionButton("Accessibility Settings খোলো") {
+        contentBox.addView(actionButton("Bangla Voice install / check", R.drawable.ic_wave) {
             try {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
             } catch (_: Exception) {
-                toast("Settings খোলা যায় নাই")
+                try {
+                    startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                } catch (_: Exception) { toast("TTS Settings খোলা যায় নাই") }
             }
         })
 
-        // Mic honesty note
-        root.addView(label("🎤 Mic নিয়ে সৎ কথা", 17f, gold))
-        root.addView(label(
-            "Normal Android-এ অন্য app/game-এর mic-এর ভেতরে সরাসরি sound ঢুকানো যায় না। " +
-            "এই app speaker দিয়ে sound বাজায় — game-এর mic ON থাকলে teammate-রা ওই sound শুনতে পাবে। " +
-            "Virtual-mic injection fake করা হয় নাই।",
-            14f, 0xFFB9C6E4.toInt()
+        contentBox.addView(label("Library", 17f, neon, bold = true))
+        contentBox.addView(actionButton("নতুন Category বানাও", R.drawable.ic_folder) { createCategory() })
+        contentBox.addView(actionButton("Audio Import করো (MP3/WAV/OGG/M4A)", R.drawable.ic_plus, true) { pickAudio() })
+
+        contentBox.addView(label("About", 17f, neon, bold = true))
+        contentBox.addView(label(
+            "XENO SOUND PRO v2.0 by XENO Technology\n" +
+                "Preloaded library: original Bangla TTS lines + synthesized sounds, offline। " +
+                "Copyrighted meme/movie clip bundle করা নাই — নিজের legal clip Import করে যোগ করো, " +
+                "restart-এর পরেও থাকবে।\n" +
+                "Android 10+ • Debug-signed build",
+            13f, muted
         ))
-
-        // Root mode
-        root.addView(label("🛡 Root Mode", 17f, gold))
-        val rootSwitch = Switch(this).apply {
-            text = "Root Mode (default OFF)"
-            setTextColor(Color.WHITE); textSize = 15f
-            isChecked = false
-            setOnCheckedChangeListener { _, checked ->
-                if (checked) confirmRootMode(this) else {
-                    rootMode = false
-                    status.text = "Root Mode OFF"
-                }
-            }
-        }
-        root.addView(rootSwitch)
-        root.addView(actionButton("Root / audio routing check করো") {
-            if (!rootMode) {
-                toast("আগে Root Mode ON করো")
-            } else {
-                status.text = "Check হইতেছে… Superuser Allow চাইলে দাও"
-                Thread {
-                    val s = RootManager.checkRoot()
-                    runOnUiThread { status.text = s.detail }
-                }.start()
-            }
-        })
-        status = label("", 14f, 0xFFB9C6E4.toInt())
-        root.addView(status)
-
-        root.addView(label(
-            "⚠ সতর্কতা: Temporary root restart/power-off করলেই চলে যাবে। " +
-            "Root ভুলভাবে game-এ ব্যবহার করলে account ban হতে পারে। " +
-            "এই app কোনো kernel module/exploit install করে না।",
-            13f, 0xFFFF9E9E.toInt()
-        ))
-
-        setContentView(ScrollView(this).apply { addView(root) })
     }
 
-    private fun refreshGrid() {
-        grid.removeAllViews()
-        val density = resources.displayMetrics.density
-        for (pad in pads) {
-            val btn = Button(this).apply {
-                text = "♪\n${pad.name}"
-                setTextColor(Color.WHITE); textSize = 13f; isAllCaps = false
-                gravity = Gravity.CENTER
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(
-                        PadStore.colors[pad.color % PadStore.colors.size],
-                        0xCC0B1226.toInt()
-                    )
-                ).apply {
-                    cornerRadius = 30f
-                    setStroke(2, if (pad.kind == "raw") gold else cyan)
+    private fun createCategory() {
+        val input = EditText(this).apply { hint = "Category নাম" }
+        AlertDialog.Builder(this)
+            .setTitle("নতুন Category")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotBlank()) {
+                    PadStore.addCustomCategory(this, name)
+                    selectedCategory = name
+                    toast("Category তৈরি: $name")
+                    showTab("library")
                 }
-                elevation = 10f
-                setOnClickListener {
-                    animate().scaleX(0.92f).scaleY(0.92f).setDuration(90)
-                        .withEndAction { animate().scaleX(1f).scaleY(1f).setDuration(140).start() }
-                        .start()
-                    SoundEngine.play(this@MainActivity, pad, PadStore.volume(this@MainActivity))
-                }
-                setOnLongClickListener { padOptions(pad); true }
             }
-            val lp = GridLayout.LayoutParams().apply {
-                width = (108 * density).toInt()
-                height = (92 * density).toInt()
-                setMargins(7, 7, 7, 7)
-            }
-            grid.addView(btn, lp)
-        }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun padOptions(pad: Pad) {
+        val favLabel = if (pad.favorite) "Favorite থেকে সরাও" else "Favorite করো"
         AlertDialog.Builder(this)
             .setTitle(pad.name)
-            .setItems(arrayOf("✏ নাম বদলাও Rename", "🗑 Delete")) { _, which ->
-                if (which == 0) {
-                    val input = EditText(this).apply { setText(pad.name) }
-                    AlertDialog.Builder(this)
-                        .setTitle("নতুন নাম New name")
-                        .setView(input)
-                        .setPositiveButton("Save") { _, _ ->
-                            pad.name = input.text.toString().ifBlank { pad.name }
-                            PadStore.save(this, pads); refreshGrid()
+            .setItems(arrayOf("নাম বদলাও Rename", favLabel, "Category বদলাও", "Thumbnail দাও", "Delete")) { _, which ->
+                when (which) {
+                    0 -> {
+                        val input = EditText(this).apply { setText(pad.name) }
+                        AlertDialog.Builder(this)
+                            .setTitle("নতুন নাম New name")
+                            .setView(input)
+                            .setPositiveButton("Save") { _, _ ->
+                                pad.name = input.text.toString().ifBlank { pad.name }
+                                PadStore.save(this, pads); refreshGrid()
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    1 -> {
+                        pad.favorite = !pad.favorite
+                        PadStore.save(this, pads); refreshGrid()
+                    }
+                    2 -> {
+                        val cats = PadStore.allCategories(this).toTypedArray()
+                        AlertDialog.Builder(this)
+                            .setTitle("Category বেছে নাও")
+                            .setItems(cats) { _, i ->
+                                pad.category = cats[i]
+                                PadStore.save(this, pads); refreshGrid()
+                                toast("Category: ${cats[i]}")
+                            }
+                            .show()
+                    }
+                    3 -> {
+                        pendingThumbPad = pad
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
                         }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                } else {
-                    pads.remove(pad)
-                    if (pad.kind == "file") try { File(pad.path).delete() } catch (_: Exception) {}
-                    PadStore.save(this, pads); refreshGrid()
-                    toast("Delete হয়ে গেছে")
+                        startActivityForResult(intent, 103)
+                    }
+                    4 -> {
+                        pads.remove(pad)
+                        if (pad.kind == "file") try { File(pad.path).delete() } catch (_: Exception) {}
+                        if (pad.thumb.isNotEmpty()) try { File(pad.thumb).delete() } catch (_: Exception) {}
+                        PadStore.save(this, pads); refreshGrid()
+                        toast("Delete হয়ে গেছে")
+                    }
                 }
             }
             .show()
@@ -270,34 +633,92 @@ class MainActivity : Activity() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "audio/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("audio/mpeg", "audio/wav", "audio/x-wav", "audio/ogg", "audio/mp4", "audio/*")
+            )
         }
         startActivityForResult(intent, 101)
     }
 
+    private fun importAudio(uri: Uri): Boolean {
+        return try {
+            val name = queryName(uri) ?: "My Sound"
+            val ext = name.substringAfterLast('.', "mp3").lowercase()
+            if (ext !in listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")) return false
+            val dest = File(
+                PadStore.soundsDir(this),
+                "pad_${System.currentTimeMillis()}_${(0..9999).random()}.$ext"
+            )
+            contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { input.copyTo(it) }
+            } ?: return false
+            val cat = if (selectedCategory in listOf(Categories.ALL, Categories.FAVORITES))
+                "My Clips" else selectedCategory
+            pads.add(
+                Pad(
+                    System.currentTimeMillis() + (0..999).random(),
+                    name.substringBeforeLast('.'),
+                    "file", dest.absolutePath,
+                    color = pads.size % PadStore.colors.size,
+                    category = cat
+                )
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 101 && resultCode == RESULT_OK) {
-            val uri: Uri = data?.data ?: return
-            try {
-                val name = queryName(uri) ?: "My Sound"
-                val ext = name.substringAfterLast('.', "mp3")
-                val dest = File(PadStore.soundsDir(this), "pad_${System.currentTimeMillis()}.$ext")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { input.copyTo(it) }
+        if (resultCode != RESULT_OK || data == null) return
+        when (requestCode) {
+            101 -> {
+                var added = 0
+                val clip = data.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        if (importAudio(clip.getItemAt(i).uri)) added++
+                    }
+                } else {
+                    data.data?.let { if (importAudio(it)) added++ }
                 }
-                pads.add(
-                    Pad(
-                        System.currentTimeMillis(),
-                        name.substringBeforeLast('.'),
-                        "file",
-                        dest.absolutePath,
-                        color = pads.size % PadStore.colors.size
-                    )
-                )
-                PadStore.save(this, pads); refreshGrid()
-                toast("Pad যোগ হইছে: $name")
-            } catch (e: Exception) {
-                toast("Audio যোগ করা যায় নাই: ${e.message}")
+                if (added > 0) {
+                    PadStore.save(this, pads)
+                    toast("$added টা clip যোগ হইছে")
+                    showTab(if (tab == "settings") "library" else tab)
+                } else {
+                    toast("Audio যোগ করা যায় নাই (MP3/WAV/OGG/M4A দাও)")
+                }
+            }
+            103 -> {
+                val uri = data.data ?: return
+                val pad = pendingThumbPad ?: return
+                try {
+                    val dest = File(PadStore.thumbsDir(this), "thumb_${pad.id}.jpg")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    }
+                    pad.thumb = dest.absolutePath
+                    PadStore.save(this, pads); refreshGrid()
+                    toast("Thumbnail দেওয়া হইছে")
+                } catch (_: Exception) {
+                    toast("Thumbnail দেওয়া যায় নাই")
+                }
+                pendingThumbPad = null
+            }
+            104 -> {
+                val uri = data.data ?: return
+                try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        assets.open("xeno_virtual_mic_module.zip").use { it.copyTo(out) }
+                    }
+                    toast("Module zip save হইছে — KernelSU/Magisk-এ flash করো")
+                } catch (e: Exception) {
+                    toast("Zip save করা যায় নাই: ${e.message}")
+                }
             }
         }
     }
@@ -316,12 +737,15 @@ class MainActivity : Activity() {
             recorder?.release(); recorder = null
             val f = recordFile
             if (f != null && f.exists() && f.length() > 0) {
+                val cat = if (selectedCategory in listOf(Categories.ALL, Categories.FAVORITES))
+                    "My Clips" else selectedCategory
                 pads.add(
                     Pad(
                         System.currentTimeMillis(),
-                        "🎙 Voice ${pads.count { it.name.contains("Voice") } + 1}",
+                        "Voice ${pads.count { it.name.startsWith("Voice") } + 1}",
                         "file", f.absolutePath,
-                        color = pads.size % PadStore.colors.size
+                        color = pads.size % PadStore.colors.size,
+                        category = cat
                     )
                 )
                 PadStore.save(this, pads); refreshGrid()
@@ -344,10 +768,10 @@ class MainActivity : Activity() {
         rec.setOutputFile(f.absolutePath)
         rec.prepare(); rec.start()
         recorder = rec
-        toast("🔴 Record হইতেছে… থামাতে আবার Record button চাপ দাও")
+        toast("Record হইতেছে… থামাতে আবার Record button চাপ দাও")
     }
 
-    private fun startOverlay() {
+    private fun startGaming() {
         if (!Settings.canDrawOverlays(this)) {
             toast("Overlay permission দাও: \"Display over other apps\" ON করো")
             try {
@@ -360,24 +784,44 @@ class MainActivity : Activity() {
             } catch (_: Exception) {}
             return
         }
-        startService(Intent(this, OverlayService::class.java))
-        toast("♪ Floating button চালু — game খুলে tap করো")
+        val intent = Intent(this, OverlayService::class.java).putExtra("gaming", true)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+        } catch (_: Exception) {
+            startService(intent)
+        }
+        toast("Gaming panel চালু — Free Fire খুলে panel থেকে sound বাজাও")
+    }
+
+    private fun exportModuleZip() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "xeno_virtual_mic_module.zip")
+        }
+        try {
+            startActivityForResult(intent, 104)
+        } catch (_: Exception) {
+            toast("File save করা যায় নাই")
+        }
     }
 
     private fun confirmRootMode(sw: Switch) {
         AlertDialog.Builder(this)
             .setTitle("Root Mode চালু করবা?")
             .setMessage(
-                "Root Mode শুধু check করবে: KernelSU/Magisk/APatch আছে কিনা, su uid=0 পাওয়া যায় কিনা, " +
-                "আর audio HAL-এ documented virtual-mic routing আছে কিনা।\n\n" +
-                "• কোনো kernel module/exploit install হবে না\n" +
-                "• Mic injection fake করা হবে না\n" +
-                "• Temporary root restart করলেই চলে যাবে\n" +
-                "• Game-এ root ভুলভাবে ব্যবহার করলে ban হতে পারে"
+                "Root Mode check করবে: KernelSU/Magisk/APatch, su uid=0, kernel ALSA " +
+                    "loopback (snd-aloop), audio policy virtual input, tinymix আর module status।\n\n" +
+                    "• Headphone দিয়ে teammate-কে sound পাঠাতে virtual mic লাগবে\n" +
+                    "• Kernel/HAL support না করলে app ঠিকঠাক missing জিনিসটা বলবে\n" +
+                    "• Fake mic injection দেখানো হবে না\n" +
+                    "• Temporary root restart করলেই চলে যাবে\n" +
+                    "• Game-এ root ভুলভাবে ব্যবহার করলে ban হতে পারে"
             )
             .setPositiveButton("হ্যাঁ, চালু করো") { _, _ ->
                 rootMode = true
-                status.text = "Root Mode ON — এখন \"check\" button চাপ দাও"
+                statusView?.text = "Root Mode ON — এখন check button চাপ দাও"
             }
             .setNegativeButton("না") { _, _ ->
                 rootMode = false
@@ -393,7 +837,6 @@ class MainActivity : Activity() {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     override fun onDestroy() {
-        SoundEngine.stop()
         try { recorder?.release() } catch (_: Exception) {}
         super.onDestroy()
     }

@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.XenoSoundBoard" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#070B18</item>
-        <item name="android:statusBarColor">#070B18</item>
-        <item name="android:navigationBarColor">#070B18</item>
+        <item name="android:windowBackground">#05070D</item>
+        <item name="android:statusBarColor">#05070D</item>
+        <item name="android:navigationBarColor">#0A0E18</item>
         <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#00C8FF</item>
     </style>
 </resources>
