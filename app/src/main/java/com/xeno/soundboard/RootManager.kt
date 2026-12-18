@@ -118,20 +118,18 @@ object RootManager {
                 tinymix, hint, alsa, remoteSubmix, module, compatible, missing, detail)
         }
 
-        if (!suFound && manager.startsWith("Unknown")) {
-            setRootGranted(ctx, false)
-            return status(false, false, false, false, false,
-                listOf("Root access (KernelSU / Magisk / APatch)"),
-                head + "Root not found. A virtual microphone needs root plus kernel " +
-                    "ALSA loopback support. Without root, clips play on the speaker only.")
-        }
+        // v3.5.1: /data/adb is SELinux-hidden from apps, so su path/manager
+        // checks report "not found" even when KernelSU root works. Always
+        // try su directly; only its result decides.
         val (code, idOut) = su("id")
         val uid0 = code == 0 && idOut.contains("uid=0")
         if (!uid0) {
             setRootGranted(ctx, false)
             return status(false, false, false, false, false,
                 listOf("Superuser permission for XENO SOUND PRO"),
-                head + "su exists but uid=0 was not granted. Allow XENO SOUND PRO in " +
+                head + "uid=0 was not granted (su result below). If root worked before, " +
+                    "temporary root may be lost after restart - re-run your root method, " +
+                    "or allow XENO SOUND PRO in " +
                     "your root manager (Superuser), then tap Inject / Check again. " +
                     "You only need to allow it once.\n" + idOut.trim())
         }
