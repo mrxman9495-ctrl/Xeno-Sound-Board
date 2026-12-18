@@ -12,7 +12,7 @@ data class RootStatus(
     val device: String, val android: String, val arch: String,
     val manager: String, val suFound: Boolean, val uid0: Boolean,
     val kernel: String, val tinymix: Boolean, val loopbackHint: Boolean,
-    val alsaLoopback: Boolean, val remoteSubmix: Boolean,
+    val alsaLoopback: Boolean, val remoteSubmix: Boolean, val remoteSubmixOutput: Boolean,
     val moduleInstalled: Boolean, val compatible: Boolean,
     val missing: List<String>, val detail: String
 )
@@ -78,10 +78,11 @@ object RootManager {
 
     private fun su(command: String): Pair<Int, String> = run(arrayOf("su", "-c", command), 15)
 
-    fun audioDeviceReport(ctx: Context): Pair<Boolean, String> {
+    fun audioDeviceReport(ctx: Context): Triple<Boolean, Boolean, String> {
         return try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             var remoteSubmix = false
+            var remoteSubmixOutput = false
             val names = mutableListOf<String>()
             for (d in am.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
                 val typeName = when (d.type) {
@@ -95,8 +96,12 @@ object RootManager {
                 }
                 names.add("$typeName (${d.productName})")
             }
-            remoteSubmix to names.joinToString(", ")
-        } catch (e: Exception) { false to "audio device scan failed: ${e.message}" }
+            for (d in am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                if (d.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX) remoteSubmixOutput = true
+                names.add("output_${d.type} (${d.productName})")
+            }
+            Triple(remoteSubmix, remoteSubmixOutput, names.joinToString(", "))
+        } catch (e: Exception) { Triple(false, false, "audio device scan failed: ${e.message}") }
     }
 
     fun checkRoot(ctx: Context): RootStatus {
@@ -106,16 +111,16 @@ object RootManager {
         val device = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})"
         val android = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
         val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
-        val (remoteSubmix, deviceList) = audioDeviceReport(ctx)
+        val (remoteSubmix, remoteSubmixOutput, deviceList) = audioDeviceReport(ctx)
         val head = "Device: $device\n$android - CPU: $arch\nKernel: $kernel\n" +
-            "Root manager: $manager\nMic input devices: $deviceList\n\n"
+            "Root manager: $manager\nAudio devices: $deviceList\n\n"
 
         fun status(uid0: Boolean, tinymix: Boolean, hint: Boolean, alsa: Boolean,
                    module: Boolean, missing: List<String>, detail: String): RootStatus {
             val compatible = uid0 && alsa && hint
             setCompatible(ctx, compatible)
             return RootStatus(device, android, arch, manager, suFound, uid0, kernel,
-                tinymix, hint, alsa, remoteSubmix, module, compatible, missing, detail)
+                tinymix, hint, alsa, remoteSubmix, remoteSubmixOutput, module, compatible, missing, detail)
         }
 
         // v3.5.1: /data/adb is SELinux-hidden from apps, so su path/manager
@@ -207,7 +212,7 @@ object RootManager {
         }
         if (!s.compatible) {
             // Alternative route without snd-aloop: remote_submix HAL loopback.
-            if (s.remoteSubmix) {
+            if (s.remoteSubmix && s.remoteSubmixOutput) {
                 return if (enable) experimentalApply(ctx, s) else experimentalRollback(ctx)
             }
             setInjectEnabled(ctx, false)
