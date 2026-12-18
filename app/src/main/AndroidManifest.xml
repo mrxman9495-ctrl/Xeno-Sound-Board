@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Required even for 127.0.0.1 sockets: without INTERNET, socket()
+         fails with EPERM and the app cannot reach the injector daemon. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Virtual mic injector (privileged; granted via root injector process / priv-app) -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" />
     <uses-permission android:name="android.permission.CAPTURE_AUDIO_OUTPUT" />
