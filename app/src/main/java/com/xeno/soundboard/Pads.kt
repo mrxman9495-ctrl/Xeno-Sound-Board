@@ -184,6 +184,11 @@ object PadStore {
     fun setBoolPref(ctx: Context, key: String, v: Boolean) {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(key, v).apply()
     }
+    fun stringPref(ctx: Context, key: String, default: String): String =
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(key, default) ?: default
+    fun setStringPref(ctx: Context, key: String, v: String) {
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(key, v).apply()
+    }
     fun intPref(ctx: Context, key: String, default: Int): Int =
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(key, default)
     fun setIntPref(ctx: Context, key: String, v: Int) {

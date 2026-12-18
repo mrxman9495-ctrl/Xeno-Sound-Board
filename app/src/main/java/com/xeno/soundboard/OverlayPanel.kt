@@ -145,14 +145,11 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat()
-                setColor(graphite)
-                setStroke(dp(1), neon)
-            }
-            elevation = dp(14).toFloat()
-            alpha = PadStore.intPref(ctx, "panel_opacity", 95) / 100f
+            setPadding(dp(18), dp(12), dp(18), dp(14))
+            background = ChamferDrawable(ctx.resources.displayMetrics.density,
+                0xF81C0B06.toInt(), 0xF8080303.toInt(), neon, 20f)
+            elevation = dp(16).toFloat()
+            alpha = PadStore.intPref(ctx, "panel_opacity", 95).coerceIn(30, 100) / 100f
             rotation = -1.2f // portal slanted frame
         }
 
@@ -161,21 +158,25 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(TextView(ctx).apply {
-            text = "XENO"
-            setTextColor(neon); textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        header.addView(ImageView(ctx).apply {
+            setImageResource(R.drawable.xeno_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { setMargins(0, 0, dp(8), 0) }
         })
+        val brand = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        brand.addView(portalTitle(ctx, "XENO", 20f))
+        brand.addView(portalLabel(ctx, "SOUND PRO", 8f, neon, bold = true).apply {
+            letterSpacing = 0.42f
+        })
+        header.addView(brand)
         fun headBtn(label: String, action: () -> Unit): Button = Button(ctx).apply {
             text = label; isAllCaps = false; textSize = 13f
             setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(0xCC12233F.toInt())
-                setStroke(dp(1), neon)
-            }
+            background = ChamferDrawable(ctx.resources.displayMetrics.density,
+                0xE61C0B06.toInt(), 0xE6080303.toInt(), neon, 9f, glow = false)
             setPadding(dp(10), dp(2), dp(10), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)
@@ -205,12 +206,9 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             text = "OFF"; isAllCaps = false; textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(0xFFB71C1C.toInt())
-                setStroke(dp(1), 0xFFFF5252.toInt())
-            }
-            setPadding(dp(12), dp(2), dp(12), dp(2))
+            background = SlantButtonDrawable(ctx.resources.displayMetrics.density,
+                intArrayOf(0xFF7A0E0E.toInt(), 0xFFB71C1C.toInt(), 0xFF5E0A0A.toInt()))
+            setPadding(dp(14), dp(2), dp(14), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)
             ).apply { setMargins(dp(4), 0, 0, 0) }
@@ -218,7 +216,36 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         })
         root.addView(header)
 
-        val grid = GridLayout(ctx).apply { columnCount = if (landscape) 4 else 3 }
+
+        // Category chips like reference (functional filter)
+        val chipRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        val chipCats = listOf(
+            "All" to Categories.ALL, "Funny" to "Bangla Funny Clips",
+            "Memes" to "Dipjol-Style Viral Meme", "Voice" to "My Clips",
+            "Favorites" to Categories.FAVORITES
+        )
+        for ((short, stored) in chipCats) {
+            val selected = selectedCategory == stored
+            chipRow.addView(Button(ctx).apply {
+                text = short; isAllCaps = false; textSize = 10f
+                typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD_ITALIC)
+                setTextColor(Color.WHITE)
+                background = if (selected) SlantButtonDrawable(ctx.resources.displayMetrics.density)
+                    else ChamferDrawable(ctx.resources.displayMetrics.density,
+                        0xE61C0B06.toInt(), 0xE6080303.toInt(), 0xFF8B3A1D.toInt(), 8f, glow = false)
+                layoutParams = LinearLayout.LayoutParams(0, dp(30), 1f)
+                    .apply { setMargins(dp(2), 0, dp(2), 0) }
+                setOnClickListener {
+                    selectedCategory = stored
+                    hidePanel(); buildPanel()
+                }
+            })
+        }
+        root.addView(chipRow)
+        val grid = GridLayout(ctx).apply { columnCount = 3 }
         gridRef = grid
         val scroll = ScrollView(ctx).apply {
             addView(grid)
@@ -234,11 +261,13 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             setPadding(0, dp(8), 0, 0)
         }
         footer.addView(TextView(ctx).apply {
-            text = "Vol"; setTextColor(neon); textSize = 12f
+            text = "VOL"; setTextColor(neon); textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
         })
         footer.addView(SeekBar(ctx).apply {
             max = 100; progress = (PadStore.volume(ctx) * 100).toInt()
+            progressTintList = android.content.res.ColorStateList.valueOf(neon)
+            thumbTintList = android.content.res.ColorStateList.valueOf(neon)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
@@ -251,14 +280,20 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         footer.addView(Button(ctx).apply {
             text = "STOP ALL"; isAllCaps = false; textSize = 12f
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat(); setColor(0xFFB71C1C.toInt())
-                setStroke(dp(1), 0xFFFF5252.toInt())
-            }
+            background = SlantButtonDrawable(ctx.resources.displayMetrics.density,
+                intArrayOf(0xFF7A0E0E.toInt(), 0xFFD81F1F.toInt(), 0xFF5E0A0A.toInt()))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)
             ).apply { setMargins(dp(6), 0, dp(6), 0) }
             setOnClickListener { SoundEngine.stop(); refreshGrid() }
+        })
+        footer.addView(CheckBox(ctx).apply {
+            text = "Pin"; setTextColor(Color.WHITE); textSize = 11f
+            buttonTintList = android.content.res.ColorStateList.valueOf(neon)
+            isChecked = PadStore.boolPref(ctx, "pin_panel", false)
+            setOnCheckedChangeListener { _, checked ->
+                PadStore.setBoolPref(ctx, "pin_panel", checked)
+            }
         })
         root.addView(footer)
         val params = WindowManager.LayoutParams(
@@ -312,12 +347,15 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             grid.removeAllViews()
             val pads = PadStore.load(ctxLocal)
             val vol = PadStore.volume(ctxLocal)
-            val shown = pads // only user voice packs
+            val shown = when (selectedCategory) {
+                Categories.ALL -> pads
+                Categories.FAVORITES -> pads.filter { it.favorite }
+                else -> pads.filter { it.category == selectedCategory }
+            } // only user voice packs
             val landscape = ctxLocal.resources.displayMetrics.widthPixels >
                 ctxLocal.resources.displayMetrics.heightPixels
-            val cols = if (landscape) 4 else 3
-            grid.columnCount = cols
-            val cellW = dp(if (landscape) 118 else 104)
+            grid.columnCount = 3
+            val cellW = dp(if (landscape) 150 else 118)
             if (shown.isEmpty()) {
                 grid.addView(TextView(ctxLocal).apply {
                     text = if (pads.isEmpty()) "Library empty - import clips in the app" else "No clips in this category"
@@ -339,16 +377,9 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
                     setTextColor(if (playing) 0xFF1F0D04.toInt() else Color.WHITE)
                     textSize = 11f; isAllCaps = false
                     gravity = Gravity.CENTER
-                    background = GradientDrawable(
-                        GradientDrawable.Orientation.TL_BR,
-                        intArrayOf(
-                            if (playing) neon else PadStore.colors[pad.color % PadStore.colors.size],
-                            0xCC050A14.toInt()
-                        )
-                    ).apply {
-                        cornerRadius = dp(16).toFloat()
-                        setStroke(dp(if (playing) 2 else 1), if (playing) Color.WHITE else accent)
-                    }
+                    background = ChamferDrawable(ctxLocal.resources.displayMetrics.density,
+                        if (playing) 0xF24A2408.toInt() else 0xF21C0B06.toInt(),
+                        0xF2080303.toInt(), if (playing) Color.WHITE else accent, 12f)
                     setOnClickListener {
                         SoundEngine.play(ctxLocal, pad, vol)
                         refreshGrid()
@@ -356,7 +387,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
                 }
                 val lp = GridLayout.LayoutParams().apply {
                     width = cellW
-                    height = dp(58)
+                    height = dp(64)
                     setMargins(dp(4), dp(4), dp(4), dp(4))
                 }
                 grid.addView(btn, lp)
