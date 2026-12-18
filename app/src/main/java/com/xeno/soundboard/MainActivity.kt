@@ -4,11 +4,17 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.net.Uri
@@ -35,7 +41,7 @@ import java.io.File
 import java.util.zip.ZipInputStream
 
 /**
- * XENO SOUND PRO v3.2 - English-only premium gaming soundboard.
+ * XENO SOUND PRO v3.3 - English-only premium gaming soundboard.
  * Home / Favorites / Gaming / Library / Settings, orange/red/black portal
  * glass UI matching the user's reference designs. Empty library: no
  * preset sounds, the user imports custom clips only.
@@ -151,6 +157,27 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
+    /** Portal slanted (parallelogram) frame like the reference design. */
+    inner class SlantedDrawable(private val fill: Int, private val stroke: Int, private val slant: Int = dp(18)) : Drawable() {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill; style = Paint.Style.FILL }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = stroke; style = Paint.Style.STROKE; strokeWidth = dp(1).toFloat() }
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val path = Path().apply {
+                moveTo((b.left + slant).toFloat(), b.top.toFloat())
+                lineTo(b.right.toFloat(), b.top.toFloat())
+                lineTo((b.right - slant).toFloat(), b.bottom.toFloat())
+                lineTo(b.left.toFloat(), b.bottom.toFloat())
+                close()
+            }
+            canvas.drawPath(path, fillPaint); canvas.drawPath(path, strokePaint)
+        }
+        override fun setAlpha(alpha: Int) { fillPaint.alpha = alpha; strokePaint.alpha = alpha }
+        override fun setColorFilter(cf: android.graphics.ColorFilter?) { fillPaint.colorFilter = cf }
+        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+    }
+    private fun slanted(fill: Int = 0xD90A0E18.toInt(), stroke: Int = neon): Drawable = SlantedDrawable(fill, stroke)
+
     private fun glass(radius: Int = 20, fill: Int = graphite, stroke: Int = neon): GradientDrawable =
         GradientDrawable().apply {
             cornerRadius = dp(radius).toFloat(); setColor(fill); setStroke(dp(1), stroke)
@@ -190,8 +217,8 @@ class MainActivity : Activity() {
 
     private fun cardBox(stroke: Int = neon): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(12), dp(16), dp(12))
-        background = glass(26, 0xD90A1428.toInt(), stroke)
+        setPadding(dp(26), dp(12), dp(26), dp(12))
+        background = slanted(0xD90A0E18.toInt(), stroke)
         elevation = dp(8).toFloat()
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -258,7 +285,13 @@ class MainActivity : Activity() {
 
     private fun showTab(key: String) {
         tab = key
+        // Gaming Mode is landscape portal layout like the reference;
+        // every other page stays portrait.
+        requestedOrientation = if (key == "gaming")
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         if (key == "favorites") selectedCategory = Categories.FAVORITES
+        if (key == "home") { selectedCategory = Categories.ALL; searchQuery = "" }
         refreshNav()
         contentBox.removeAllViews()
         gridBox = null; statusView = null
@@ -421,15 +454,25 @@ class MainActivity : Activity() {
     }
 
     private fun buildHome() {
-        // Clear Home: only title, one + Import button, voice packs.
-        contentBox.addView(label("XENO SOUND PRO", 30f, neon, bold = true).apply {
+        // Clear Home in portal slanted frame: only title, one + Import,
+        // and ALL imported voice packs (no category filter on Home).
+        pads = PadStore.load(this)
+        val frame = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(28), dp(16), dp(28), dp(16))
+            background = slanted(0xCC140705.toInt(), neon)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        frame.addView(label("XENO SOUND PRO", 30f, neon, bold = true).apply {
             letterSpacing = 0.06f
         })
-        contentBox.addView(actionButton("+ Import", R.drawable.ic_plus, primary = true) { pickAudio() })
+        frame.addView(actionButton("+ Import", R.drawable.ic_plus, primary = true) { pickAudio() })
         gridBox = GridLayout(this).apply { columnCount = 3 }
-        contentBox.addView(gridBox)
+        frame.addView(gridBox)
+        contentBox.addView(frame)
         refreshGrid()
-        if (pads.isEmpty()) contentBox.addView(label(
+        if (pads.isEmpty()) frame.addView(label(
             "No voice packs yet. Tap + Import to add your clips.", 13f, muted))
     }
 
@@ -516,6 +559,7 @@ class MainActivity : Activity() {
 
     private fun filteredPads(): List<Pad> {
         var list: List<Pad> = when {
+            tab == "home" -> pads
             tab == "favorites" -> pads.filter { it.favorite }
             selectedCategory == Categories.ALL -> pads
             selectedCategory == Categories.FAVORITES -> pads.filter { it.favorite }
@@ -530,7 +574,7 @@ class MainActivity : Activity() {
         }
         // Trending = favorites first, then newest.
         return if (tab == "home")
-            list.sortedWith(compareByDescending<Pad> { it.favorite }.thenByDescending { it.id }).take(9)
+            list.sortedWith(compareByDescending<Pad> { it.favorite }.thenByDescending { it.id })
         else list
     }
 
@@ -542,6 +586,7 @@ class MainActivity : Activity() {
             grid.addView(label(
                 if (pads.isEmpty())
                     "Library is empty - no preset sounds.\nUse Import Audio / Folder Import to add your clips."
+                else if (tab == "home") "No voice packs yet. Tap + Import to add your clips."
                 else "No clips found here. Import clips or pick another category.",
                 15f, neon
             ))
@@ -655,13 +700,30 @@ class MainActivity : Activity() {
     }
 
     private fun buildGaming() {
-        contentBox.addView(label("FREE FIRE GAMING MODE", 22f, Color.WHITE, bold = true))
-        contentBox.addView(label("Premium Gaming Soundboard - Play, Laugh, Dominate", 12f, muted))
+        // Landscape portal layout like the reference: left = title/status/
+        // start, right = permissions + audio injection.
+        val columns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+            background = slanted(0xCC140705.toInt(), neon)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f)
+                .apply { setMargins(0, 0, dp(8), 0) }
+        }
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        columns.addView(leftCol); columns.addView(rightCol)
+        contentBox.addView(columns)
+        leftCol.addView(label("XENO SOUND PRO", 13f, neon, bold = true))
+        leftCol.addView(label("FREE FIRE\nGAMING MODE", 30f, Color.WHITE, bold = true))
+        leftCol.addView(label("Optimize performance. Inject mic audio. Play without limits.", 12f, muted))
         val installed = GameDetect.installedGames(this)
         val usage = GameDetect.hasUsageAccess(this)
         val overlayOk = Settings.canDrawOverlays(this)
         val ffMax = installed.contains("com.dts.freefiremax")
-        contentBox.addView(label(
+        leftCol.addView(label(
             if (installed.isEmpty()) "FF NOT DETECTED" else "FF DETECTED - ${if (ffMax) "FREE FIRE MAX" else "FREE FIRE"}",
             12f, green, bold = true
         ).apply {
@@ -681,7 +743,7 @@ class MainActivity : Activity() {
         status.addView(actionButton("Launch Free Fire & Overlay", R.drawable.ic_game, primary = true) {
             startGaming(); launchFreeFire()
         })
-        contentBox.addView(status)
+        leftCol.addView(status)
 
         val panelCard = cardBox(neon)
         val panelRow = LinearLayout(this).apply {
@@ -718,7 +780,7 @@ class MainActivity : Activity() {
             }
             setOnClickListener { startGaming() }
         })
-        contentBox.addView(panelCard)
+        leftCol.addView(panelCard)
 
         val permCard = cardBox(blue)
         permCard.addView(statusRow(
@@ -784,8 +846,8 @@ class MainActivity : Activity() {
                 }
                 .setNegativeButton("Later", null).show()
         })
-        contentBox.addView(permCard)
-        contentBox.addView(label(
+        rightCol.addView(permCard)
+        rightCol.addView(label(
             "Accessibility is only for the panel and game detection - no auto-click, macro or cheat.",
             12f, muted
         ))
@@ -888,7 +950,7 @@ class MainActivity : Activity() {
                 .setNegativeButton("Cancel", null).show()
         })
         mic.addView(patchRow2)
-        contentBox.addView(mic)
+        rightCol.addView(mic)
 
         statusView = label(
             "Headphone note: with a headphone, speaker sound does not reach the mic, " +
@@ -896,8 +958,8 @@ class MainActivity : Activity() {
                 "No fake success is shown - compatibility is checked on your device.",
             13f, muted
         )
-        contentBox.addView(statusView)
-        contentBox.addView(label(
+        rightCol.addView(statusView)
+        rightCol.addView(label(
             "Warning: temporary (per-boot) root is lost on restart/power-off. " +
                 "Do not restart to flash a module or you will lose root. " +
                 "Misusing root in game can risk an account ban. This app does not " +
@@ -910,7 +972,7 @@ class MainActivity : Activity() {
         opts.addView(toggleRow("Pin floating panel", "pin_panel", false))
         opts.addView(toggleRow("Stop all sounds on game exit", "stop_on_exit", true))
         opts.addView(label("Floating panel size: ${if (PadStore.boolPref(this, "panel_compact", true)) "Compact" else "Normal"} (change in Settings)", 13f, muted))
-        contentBox.addView(opts)
+        rightCol.addView(opts)
 
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         bottom.addView(actionButton("STOP GAMING MODE", danger = true) { stopGaming() }.apply {
@@ -919,7 +981,7 @@ class MainActivity : Activity() {
         bottom.addView(actionButton("LAUNCH FREE FIRE", primary = true) { launchFreeFire() }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(3), dp(6), dp(3), dp(6)) }
         })
-        contentBox.addView(bottom)
+        rightCol.addView(bottom)
     }
 
     private fun runRootCheck() {
@@ -1028,7 +1090,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildSettings() {
-        contentBox.addView(label("SETTINGS", 22f, Color.WHITE, bold = true))
+        contentBox.addView(label("SETTINGS", 22f, Color.WHITE, bold = true).apply { background = slanted(0xCC140705.toInt(), neon); setPadding(dp(28), dp(10), dp(28), dp(10)) })
         contentBox.addView(label("App Configuration & Audio Engine", 13f, muted))
 
         val audio = settingsSection("Audio & Playback Settings")
@@ -1118,7 +1180,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         })
-        about.addView(label("XENO SOUND PRO v3.2", 17f, Color.WHITE, bold = true).apply {
+        about.addView(label("XENO SOUND PRO v3.3", 17f, Color.WHITE, bold = true).apply {
             gravity = Gravity.CENTER
         })
         about.addView(label("Built for Free Fire & Free Fire MAX\nEmpty library - import your own clips.\nAndroid 10+ - Debug-signed build", 13f, muted).apply {
