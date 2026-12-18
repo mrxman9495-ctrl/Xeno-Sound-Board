@@ -916,10 +916,9 @@ class MainActivity : Activity() {
                 toast("Find XENO SOUND PRO and turn Usage Access ON")
             } catch (_: Exception) { toast("Could not open Settings") }
         })
-        permCard.addView(statusRow("Accessibility (Mic panel)",
+        permCard.addView(statusRow("Accessibility (Mic + Panel)",
             if (accessibilityEnabled()) "GRANTED" else "TAP TO OPEN", accessibilityEnabled()) {
-            try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-            catch (_: Exception) { toast("Could not open Settings") }
+            showAccessibilityPermissionFlow()
         })
         permCard.addView(statusRow("Microphone Permission",
             if (micOk) "GRANTED" else "TAP TO ALLOW", micOk) {
@@ -1020,9 +1019,12 @@ class MainActivity : Activity() {
             }
             val turningOn = !RootManager.injectEnabled(this)
             fun doInject() {
-                statusView?.text = "Working..."
+                statusView?.text = "Working... watch TERMINAL / LOG below (live)"
+                appendLog("INJECT manual: " + if (turningOn) "turning ON..." else "turning OFF...")
                 Thread {
-                    val msg = RootManager.inject(this, turningOn)
+                    val msg = RootManager.inject(this, turningOn) { line -> appendLog(line) }
+                    appendLog(if (VirtualMicEngine.running) "MIC STATUS: READY"
+                        else "MIC STATUS: NOT READY - problem lines above")
                     runOnUiThread { statusView?.text = msg; showTab("gaming") }
                 }.start()
             }
@@ -1388,10 +1390,7 @@ class MainActivity : Activity() {
             Settings.canDrawOverlays(this)) { requestOverlay() })
         overlay.addView(statusRow("Accessibility",
             if (accessibilityEnabled()) "GRANTED" else "TAP TO OPEN",
-            accessibilityEnabled()) {
-            try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-            catch (_: Exception) { toast("Could not open Settings") }
-        })
+            accessibilityEnabled()) { showAccessibilityPermissionFlow() })
         cols.addView(overlay)
 
         // ROOT
@@ -1833,6 +1832,38 @@ class MainActivity : Activity() {
         } catch (_: Exception) {}
     }
 
+    /** Glip-style accessibility permission flow: explain first, then
+     *  send the user to Settings with exact steps. Mic is used only
+     *  during a gaming session; screen content is never read. */
+    private fun showAccessibilityPermissionFlow() {
+        if (accessibilityEnabled()) {
+            toast("Accessibility already ON - mic gate ready")
+            appendLog("Accessibility: GRANTED (mic gate ready)")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Give accessibility permission")
+            .setMessage(
+                "Your voice will be heard by teammates in game voice chat.\n\n" +
+                "1. Tap Give permission below.\n" +
+                "2. Scroll down and find Installed services / Downloaded apps.\n" +
+                "3. Tap XENO SOUND PRO and turn it ON.\n\n" +
+                "XENO uses this only to detect Free Fire in the foreground " +
+                "and use your microphone during a gaming session, so clips " +
+                "mix with your real voice. It does not read screen content, " +
+                "auto-click, or record your mic outside gaming."
+            )
+            .setPositiveButton("Give permission") { _, _ ->
+                appendLog("Accessibility: opening Settings (Installed services > XENO SOUND PRO > ON)")
+                try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                catch (_: Exception) { toast("Could not open Settings") }
+            }
+            .setNegativeButton("Deny permission") { _, _ ->
+                appendLog("Accessibility: denied by user - mic gate uses panel state only")
+            }
+            .show()
+    }
+
     private fun appendLog(line: String) = TerminalLog.add(line)
 
     // START GAMING MODE boost: permissions -> root -> virtual mic inject ->
@@ -1869,7 +1900,7 @@ class MainActivity : Activity() {
             if (st.uid0 && !RootManager.injectEnabled(this)) {
                 appendLog("Virtual mic inject: starting open-source injector route...")
                 val injectResult = RootManager.inject(this, true) { line -> appendLog(line) }
-                injectResult.lineSequence().take(14).forEach { appendLog(it) }
+                injectResult.lineSequence().filter { it.isNotBlank() }.forEach { appendLog(it) }
                 appendLog(if (VirtualMicEngine.running) "MIC STATUS: READY" else "MIC STATUS: NOT READY - see lines above")
             } else if (RootManager.injectEnabled(this)) {
                 appendLog("Virtual mic inject: already ON")

@@ -22,11 +22,15 @@ class XenoAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile var instance: XenoAccessibilityService? = null
+        // Glip-style mic gate: real mic is captured only while a gaming
+        // session is active (Free Fire foreground or panel enabled).
+        @Volatile var gameForeground: Boolean = false
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        TerminalLog.add("Accessibility: CONNECTED (mic gate ready, game detect ON)")
         // Do NOT auto-show the bubble on connect.
     }
 
@@ -74,12 +78,22 @@ class XenoAccessibilityService : AccessibilityService() {
                 OverlayService.instance?.minimizePanel()
             }
         }
-        if (pkg != "com.android.systemui") gameWasForeground = gameFg
+        if (pkg != "com.android.systemui") {
+            if (gameFg != gameWasForeground) {
+                TerminalLog.add(if (gameFg)
+                    "Accessibility: Free Fire foreground - mic gate OPEN (voice + clips)"
+                else "Accessibility: game left foreground - mic gate CLOSED")
+            }
+            gameWasForeground = gameFg
+            gameForeground = gameFg
+        }
     }
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        gameForeground = false
+        TerminalLog.add("Accessibility: disconnected - mic gate CLOSED")
         hidePanel()
         if (instance === this) instance = null
         super.onDestroy()

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">XENO SOUND PRO</string>
-    <string name="accessibility_desc">Shows the floating sound panel over Free Fire and detects when the game is in the foreground. Overlay shortcut only - no auto-click, macro or cheat automation.</string>
+    <string name="accessibility_desc">Detects when Free Fire is in the foreground so XENO can show the floating panel and use the microphone only during a gaming session. It does not read screen content, auto-click, or record outside gaming.</string>
 </resources>

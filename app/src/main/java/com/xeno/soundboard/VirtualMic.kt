@@ -82,20 +82,23 @@ object VirtualMicEngine {
             log(lastError); return lastError
         }
         val apk = ctx.applicationInfo.sourceDir
-        log("Injector: preparing daemon (apk=$apk)")
+        log("INJECT step 1/5: preparing daemon (apk=$apk)")
+        log("INJECT: wired headset mic will be captured only during gaming session")
         val prep = su(
             "pkill -f 'xeno[_]vmic' 2>/dev/null; sleep 1; " +
             "cp $apk /data/local/tmp/xeno_vmic.apk && chmod 644 /data/local/tmp/xeno_vmic.apk && echo APK_COPIED; " +
             "id; getenforce 2>/dev/null; ls -l /data/local/tmp/xeno_vmic.apk"
         )
+        log("INJECT step 2/5: daemon copy exit=" + prep.first)
         prep.second.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
+        if (!prep.second.contains("APK_COPIED")) log("INJECT PROBLEM: daemon APK copy failed - check root grant")
         val launch = su(
             "rm -f /data/local/tmp/xeno_vmic.log; " +
             "CLASSPATH=/data/local/tmp/xeno_vmic.apk setsid app_process /system/bin --nice-name=xeno_vmic " +
             "com.xeno.soundboard.InjectorMain $PORT " + android.os.Process.myUid() + " " +
             "</dev/null >/data/local/tmp/xeno_vmic.log 2>&1 & echo DAEMON_PID=\$!"
         )
-        log("Injector: " + launch.second.trim().replace("\n", " "))
+        log("INJECT step 3/5: daemon launch exit=" + launch.first + " " + launch.second.trim().replace("\n", " "))
         var sock: Socket? = null
         var readyLine = ""
         for (i in 0 until 30) {
@@ -109,10 +112,12 @@ object VirtualMicEngine {
                 log("Injector: socket answered without READY: $line")
                 cand.close()
             } catch (e: Exception) {
-                if (i == 9 || i == 19) {
-                    log("Injector: waiting for daemon (${(i + 1) / 2}s)...")
+                if (i % 4 == 3) {
+                    log("INJECT step 4/5: waiting READY (${(i + 1) / 2}s) last error=" +
+                        e.javaClass.simpleName + ": " + (e.message ?: ""))
                     su("cat /data/local/tmp/xeno_vmic.log 2>/dev/null").second
-                        .lineSequence().filter { it.isNotBlank() }.forEach { log("  daemon: $it") }
+                        .lineSequence().filter { it.isNotBlank() }.takeLast(6)
+                        .forEach { log("  daemon: $it") }
                 }
             }
         }
@@ -121,7 +126,8 @@ object VirtualMicEngine {
                 "echo ---ps---; ps -A 2>/dev/null | grep -i 'xeno[_]vmic'; echo ---end---").second
             dump.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
             lastError = "Injector daemon did not reach READY. See terminal log lines above."
-            log("Injector: FAILED - no READY handshake")
+            log("INJECT PROBLEM: daemon did not reach READY (step 4/5 failed)")
+            log("MIC STATUS: NOT READY - injector daemon problem, see daemon lines above")
             su("pkill -f 'xeno[_]vmic' 2>/dev/null; echo killed")
             return lastError + "\n" + dump.trim()
         }
@@ -140,7 +146,8 @@ object VirtualMicEngine {
         out = BufferedOutputStream(sock.getOutputStream(), 65536)
         running = true
         startMixer(ctx.applicationContext, log)
-        log("Injector: READY - mic + clip mix streaming to injection track")
+        log("INJECT step 5/5: READY handshake OK")
+        log("MIC STATUS: READY - real mic + clip mix streaming (wired headset)")
         return "Virtual mic injector: ON ($readyLine). Your real voice + clips mix " +
             "into the mic feed for MIC / VOICE_COMMUNICATION recording apps. " +
             "Test in Free Fire voice chat to confirm teammates hear it."
@@ -175,23 +182,46 @@ object VirtualMicEngine {
                             } ?: am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
                                 it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
                             }
-                            if (realMic != null) rec.setPreferredDevice(realMic)
+                            if (realMic != null) {
+                                rec.setPreferredDevice(realMic)
+                                log("Mixer: mic device=" + realMic.productName +
+                                    " type=" + realMic.type + " (wired headset preferred)")
+                            } else log("Mixer PROBLEM: no wired/builtin mic device found")
                         } catch (_: Exception) {}
-                        if (rec.state == AudioRecord.STATE_INITIALIZED) { rec.startRecording(); log("Mixer: real mic capture ON (voice + clip mix)") }
-                        else { rec.release(); rec = null }
+                        if (rec.state == AudioRecord.STATE_INITIALIZED) { rec.startRecording(); log("Mixer: real mic capture ON (voice + clip mix, gaming gate)") }
+                        else { log("Mixer PROBLEM: AudioRecord not initialized state=" + rec.state); rec.release(); rec = null }
                     }
                 }
+                if (rec == null) log("Mixer PROBLEM: mic capture OFF (permission/device) - clips only")
                 val frame = 480 // 10 ms at 48 kHz
                 val micBuf = ShortArray(frame)
                 val bytes = ByteArray(frame * 4) // stereo 16-bit
                 var framesSent = 0L
                 var lastStats = System.currentTimeMillis()
                 var peak = 0
+                var gateWasOpen: Boolean? = null
+                var readErrors = 0
                 while (running) {
+                    // Glip-style gate: capture main mic only during gaming
+                    // (Free Fire foreground via Accessibility, or panel ON).
+                    val gateOpen = PanelState.isEnabled(ctx) ||
+                        XenoAccessibilityService.gameForeground
+                    if (gateOpen != gateWasOpen) {
+                        gateWasOpen = gateOpen
+                        TerminalLog.add(if (gateOpen)
+                            "mic gate OPEN: main mic live (voice + clips to game)"
+                        else "mic gate CLOSED: not gaming, voice muted (clips still inject)")
+                    }
                     var micN = 0
-                    if (rec != null) {
+                    if (rec != null && gateOpen) {
                         micN = rec.read(micBuf, 0, frame)
-                        if (micN < 0) micN = 0
+                        if (micN < 0) {
+                            if (++readErrors <= 3) TerminalLog.add("Mixer PROBLEM: mic read error=$micN")
+                            micN = 0
+                        }
+                    } else if (rec != null) {
+                        // Drain mic so stale audio does not burst on gate open.
+                        rec.read(micBuf, 0, frame)
                     }
                     val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                     for (i in 0 until frame) {

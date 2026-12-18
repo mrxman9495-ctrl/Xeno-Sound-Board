@@ -52,7 +52,7 @@
         <service
             android:name=".XenoAccessibilityService"
             android:exported="true"
-            android:label="XENO SOUND PRO Overlay"
+            android:label="XENO SOUND PRO"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
