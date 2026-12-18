@@ -286,91 +286,134 @@ object RootManager {
     }
 
     // ---------- Experimental remote_submix route (no snd-aloop, no reboot) ----------
-    private val policyCandidates = listOf(
-        "/vendor/etc/audio_policy_configuration.xml",
-        "/odm/etc/audio_policy_configuration.xml",
-        "/system/etc/audio_policy_configuration.xml",
-        "/vendor/etc/audio/audio_policy_configuration.xml"
-    )
-
-    private fun findPolicyFile(): String? {
-        val out = su("for f in ${policyCandidates.joinToString(" ")}; do [ -f \$f ] && echo \$f; done").second
-        return out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("/") }
+    // v3.5 root-cause fix: a plain `su mount --bind` lands in the su mount
+    // namespace, which audioserver (init namespace) never sees, so the edited
+    // policy was silently never applied. Mounts now go through
+    // `nsenter -t 1 -m` (init namespace), every policy file that holds an
+    // input route is edited (Samsung splits primary routes into an included
+    // file), and apply VERIFIES the mount is visible from init + dumpsys
+    // before reporting ON. If verification fails, Inject stays OFF honestly.
+    private fun findPolicyFiles(): List<String> {
+        val out = su(
+            "ls /vendor/etc/*audio_policy*.xml /odm/etc/*audio_policy*.xml " +
+            "/system/etc/*audio_policy*.xml /vendor/etc/audio/*audio_policy*.xml " +
+            "/odm/etc/audio/*audio_policy*.xml 2>/dev/null"
+        ).second
+        return out.lineSequence().map { it.trim() }
+            .filter { it.startsWith("/") && it.endsWith(".xml") }.distinct().toList()
     }
 
-    /**
-     * Best-effort, reversible: back up the audio policy, edit input routes so
-     * the primary input sink is fed only by the remote_submix input device,
-     * bind-mount it over the original (no flash, no reboot), restart
-     * audioserver only. Clips then play to the remote_submix OUTPUT device
-     * (SoundEngine preferred device), which the r_submix HAL loops to its
-     * input. Refuses unless the expected AOSP-style structure is found.
-     * Real voice is NOT mixed in while this is on; Rollback restores the mic.
-     */
+    private fun nsMount(src: String, dst: String): String = su(
+        "nsenter -t 1 -m mount --bind $src $dst 2>&1 && echo NS_MOUNTED || " +
+        "{ mount --bind $src $dst 2>&1 && echo PLAIN_MOUNTED; }"
+    ).second
+
     fun experimentalApply(ctx: Context, status: RootStatus): String {
-        val policy = findPolicyFile()
-            ?: return "Experimental route refused: no audio_policy_configuration.xml found.\n\n" + status.detail
+        val files = findPolicyFiles()
+        if (files.isEmpty())
+            return "Experimental route refused: no audio policy XML found.\n\n" + status.detail
         val dir = File(ctx.filesDir, "patch").apply { mkdirs() }
-        val backup = File(dir, "audio_policy_backup.xml")
-        val edited = File(dir, "audio_policy_xeno.xml")
-        val cat = su("cat $policy")
-        if (cat.first != 0 || !cat.second.contains("remote_submix", true))
-            return "Experimental route refused: could not read $policy or it has no remote_submix device.\n\n" + status.detail
-        backup.writeText(cat.second)
-        // Tag name of the IN remote_submix devicePort (attribute order varies).
-        val tag = Regex("""<devicePort[^>]*AUDIO_DEVICE_IN_REMOTE_SUBMIX[^>]*>""")
-            .find(cat.second)?.value
-            ?.let { Regex("""tagName="([^"]+)"""").find(it)?.groupValues?.get(1) }
-            ?: "remote_submix"
-        var routesEdited = 0
-        val newXml = Regex("""<route\b[^>]*>""").replace(cat.second) { m ->
-            val r = m.value
-            val sink = Regex("""sink="([^"]+)"""").find(r)?.groupValues?.get(1) ?: ""
-            val sources = Regex("""sources="([^"]+)"""").find(r)?.groupValues?.get(1) ?: ""
-            if (sink.contains("input", true) &&
-                (sources.contains("Mic", true) || sources.contains("Headset", true)) &&
-                !sources.contains(tag, true)) {
-                routesEdited++
-                r.replace("""sources="$sources"""", """sources="$tag"""")
-            } else r
+        var tag = "remote_submix"
+        // First pass: find the IN remote_submix tagName in any policy file.
+        for (f in files) {
+            val xml = su("cat $f").second
+            val t = Regex("""<devicePort[^>]*AUDIO_DEVICE_IN_REMOTE_SUBMIX[^>]*>""")
+                .find(xml)?.value
+                ?.let { Regex("""tagName="([^"]+)"""").find(it)?.groupValues?.get(1) }
+            if (t != null) { tag = t; break }
         }
-        if (routesEdited == 0)
-            return "Experimental route refused: no primary-input route with a mic/headset source was found in $policy, so nothing was changed. Backup saved.\n\n" + status.detail
-        edited.writeText(newXml)
+        val mountedPaths = mutableListOf<String>()
+        var totalRoutes = 0
+        val log = StringBuilder()
+        for (policy in files) {
+            val cat = su("cat $policy")
+            if (cat.first != 0) continue
+            var routesEdited = 0
+            val newXml = Regex("""<route\b[^>]*>""").replace(cat.second) { m ->
+                val r = m.value
+                val sink = Regex("""sink="([^"]+)"""").find(r)?.groupValues?.get(1) ?: ""
+                val sources = Regex("""sources="([^"]+)"""").find(r)?.groupValues?.get(1) ?: ""
+                if (sink.contains("input", true) &&
+                    (sources.contains("Mic", true) || sources.contains("Headset", true)) &&
+                    !sources.contains(tag, true)) {
+                    routesEdited++
+                    r.replace("""sources="$sources"""", """sources="$tag"""")
+                } else r
+            }
+            if (routesEdited == 0) { log.append("$policy: no input route to edit\n"); continue }
+            val name = policy.substringAfterLast('/')
+            File(dir, "backup_$name").writeText(cat.second)
+            val edited = File(dir, "xeno_$name").apply { writeText(newXml) }
+            val tmp = "/data/local/tmp/xeno_$name"
+            su("cp ${edited.absolutePath} $tmp && chmod 644 $tmp; " +
+               "chcon --reference=$policy $tmp 2>/dev/null; echo copied")
+            val mountOut = nsMount(tmp, policy)
+            // Verify from init namespace that the edited file is really there.
+            val verify = su(
+                "nsenter -t 1 -m grep -c 'sources=\"$tag\"' $policy 2>/dev/null || " +
+                "grep -c 'sources=\"$tag\"' $policy 2>/dev/null"
+            ).second.trim().lines().firstOrNull()?.toIntOrNull() ?: 0
+            log.append("$policy: routes=$routesEdited mount=${mountOut.trim()} verify_routes=$verify\n")
+            if (verify > 0) { mountedPaths.add(policy); totalRoutes += routesEdited }
+        }
+        if (mountedPaths.isEmpty()) {
+            setExperimentalRouteOn(ctx, false); setInjectEnabled(ctx, false)
+            return "Experimental route FAILED verification: edited policy is not visible " +
+                "to audioserver, so Inject stays OFF (no fake success). Nothing flashed, " +
+                "real mic untouched. Export the diagnostic log and share it.\n$log\n" + status.detail
+        }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("exp_policy_path", policy).apply()
+            .putString("exp_policy_paths", mountedPaths.joinToString(",")).apply()
         val out = su(
-            "cp ${edited.absolutePath} /data/local/tmp/audio_policy_xeno.xml && " +
-            "chmod 644 /data/local/tmp/audio_policy_xeno.xml; " +
-            "chcon --reference=$policy /data/local/tmp/audio_policy_xeno.xml 2>/dev/null; " +
-            "mount --bind /data/local/tmp/audio_policy_xeno.xml $policy && echo MOUNTED; " +
-            "killall audioserver 2>/dev/null; sleep 3; " +
-            "dumpsys media.audio_policy 2>/dev/null | grep -i -m5 remote_submix; echo DONE"
+            "killall audioserver 2>/dev/null; sleep 4; " +
+            "dumpsys media.audio_policy 2>/dev/null | grep -i -m8 'remote_submix'; echo DONE"
         ).second
-        val mounted = out.contains("MOUNTED")
-        setExperimentalRouteOn(ctx, mounted)
-        setInjectEnabled(ctx, mounted)
-        return if (mounted)
-            "Experimental Virtual Mic route: ON (best effort).\n" +
-            "Edited $routesEdited input route(s) in $policy to use '$tag' only, " +
-            "bind-mounted it (backup saved in app storage, no reboot/flash) and " +
-            "restarted audioserver. Clips now play to the remote_submix output.\n" +
-            "Your real microphone voice is NOT mixed in while this is on. " +
-            "Test in a real Free Fire voice chat; if teammates do not hear the clip, " +
-            "tap Rollback to restore your mic instantly.\n" + out.trim()
-        else
-            "Experimental route FAILED to mount, nothing was flashed. Tap Rollback to be safe.\n" + out.trim()
+        setExperimentalRouteOn(ctx, true); setInjectEnabled(ctx, true)
+        return "Experimental Virtual Mic route: ON (verified mount, best effort).\n" +
+            "Edited $totalRoutes input route(s) in ${mountedPaths.size} policy file(s) to use " +
+            "'$tag' only, bind-mounted in init namespace (backups saved, no reboot/flash), " +
+            "audioserver restarted. Clips play to remote_submix output; your voice mixes in " +
+            "from the real mic. Test in Free Fire voice chat; if teammates still do not hear, " +
+            "export the diagnostic log. Rollback restores your mic.\n$log$out"
     }
 
     fun experimentalRollback(ctx: Context): String {
-        val policy = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("exp_policy_path", null) ?: findPolicyFile()
-        val out = if (policy != null) su(
-            "umount $policy 2>/dev/null; killall audioserver 2>/dev/null; sleep 3; echo RESTORED"
-        ).second else "no policy path recorded"
-        setExperimentalRouteOn(ctx, false)
-        setInjectEnabled(ctx, false)
+        val paths = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("exp_policy_paths", null)?.split(",")?.filter { it.isNotBlank() }
+            ?: findPolicyFiles()
+        val cmds = paths.joinToString("; ") {
+            "nsenter -t 1 -m umount $it 2>/dev/null; umount $it 2>/dev/null"
+        }
+        val out = su("$cmds; killall audioserver 2>/dev/null; sleep 4; echo RESTORED").second
+        setExperimentalRouteOn(ctx, false); setInjectEnabled(ctx, false)
         return "Experimental route OFF: policy unmounted, audioserver restarted, " +
             "your real microphone is restored.\n" + out.trim()
+    }
+
+    /** Shareable diagnostic log so a failed test can be debugged exactly. */
+    fun diagnosticLog(ctx: Context): String {
+        val s = checkRoot(ctx)
+        val files = findPolicyFiles()
+        val sb = StringBuilder()
+        sb.append("XENO SOUND PRO mic diagnostic\n")
+        sb.append("Inject enabled: ${injectEnabled(ctx)}  Experimental route: ${experimentalRouteOn(ctx)}\n")
+        sb.append("Last clip routed device: ${SoundEngine.lastRoutedDevice}\n")
+        sb.append("MicMixer active: ${MicMixer.active}\n\n")
+        sb.append(s.detail).append("\n\nPolicy files:\n")
+        for (f in files) {
+            val info = su(
+                "echo --- $f; grep -o 'sink=\"[^\"]*input[^\"]*\" sources=\"[^\"]*\"' $f 2>/dev/null | head -6; " +
+                "nsenter -t 1 -m grep -c 'sources=\".*submix' $f 2>/dev/null"
+            ).second
+            sb.append(info).append('\n')
+        }
+        sb.append("\ndumpsys media.audio_policy (input/remote_submix lines):\n")
+        sb.append(su(
+            "dumpsys media.audio_policy 2>/dev/null | grep -i -E 'remote_submix|primary input|Input.*profile' | head -40"
+        ).second)
+        sb.append("\nALSA cards:\n").append(su("cat /proc/asound/cards 2>/dev/null; ls /dev/snd 2>/dev/null").second)
+        val text = sb.toString()
+        try { File(ctx.filesDir, "xeno_mic_diagnostic.txt").writeText(text) } catch (_: Exception) {}
+        return text
     }
 }

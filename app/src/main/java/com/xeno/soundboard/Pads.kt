@@ -332,6 +332,16 @@ object MicMixer {
                         .firstOrNull { it.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }
                     if (sub != null) track.setPreferredDevice(sub)
                 } catch (_: Exception) {}
+                try {
+                    val am2 = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val realMic = am2.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: am2.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+                    }
+                    if (realMic != null) rec.setPreferredDevice(realMic)
+                } catch (_: Exception) {}
                 if (rec.state != android.media.AudioRecord.STATE_INITIALIZED) return@Thread
                 rec.startRecording(); track.play(); active = true
                 val buf = ByteArray(minIn)

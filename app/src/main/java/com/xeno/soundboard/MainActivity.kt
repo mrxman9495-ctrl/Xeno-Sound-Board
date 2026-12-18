@@ -915,6 +915,23 @@ class MainActivity : Activity() {
         })
         mic.addView(actionButton("Check Device / Compatibility", R.drawable.ic_shield) { runRootCheck() })
         mic.addView(actionButton("Test Audio Injection", R.drawable.ic_mic) { testInjection() })
+        mic.addView(actionButton("Export Diagnostic Log", R.drawable.ic_shield) {
+            statusView?.text = "Building diagnostic log..."
+            Thread {
+                val log = RootManager.diagnosticLog(this)
+                runOnUiThread {
+                    statusView?.text = log.take(4000)
+                    try {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "XENO mic diagnostic")
+                            putExtra(Intent.EXTRA_TEXT, log.take(30000))
+                        }
+                        startActivity(Intent.createChooser(send, "Share diagnostic log"))
+                    } catch (_: Exception) {}
+                }
+            }.start()
+        })
 
         val patchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun patchBtn(text: String, action: () -> Unit): Button =
