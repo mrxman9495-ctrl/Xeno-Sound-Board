@@ -84,21 +84,37 @@ object VirtualMicEngine {
         val apk = ctx.applicationInfo.sourceDir
         log("INJECT step 1/5: preparing daemon (apk=$apk)")
         log("INJECT: wired headset mic will be captured only during gaming session")
+        // v4.3: kill old daemon in its OWN su call. The old code ran
+        // pkill -f 'xeno[_]vmic' in the same shell whose command line also
+        // contained the literal path /data/local/tmp/xeno_vmic.apk, so the
+        // regex matched the shell itself: SIGTERM, exit=143, copy never ran.
+        val kill = su("kill \$(cat /data/local/tmp/xeno_vmic.pid 2>/dev/null) 2>/dev/null; " +
+            "pkill -f '[I]njectorMain' 2>/dev/null; echo KILL_DONE")
+        log("INJECT step 1/5: old daemon kill exit=" + kill.first + " " + kill.second.trim())
+        Thread.sleep(500)
         val prep = su(
-            "pkill -f 'xeno[_]vmic' 2>/dev/null; sleep 1; " +
             "cp $apk /data/local/tmp/xeno_vmic.apk && chmod 644 /data/local/tmp/xeno_vmic.apk && echo APK_COPIED; " +
             "id; getenforce 2>/dev/null; ls -l /data/local/tmp/xeno_vmic.apk"
         )
         log("INJECT step 2/5: daemon copy exit=" + prep.first)
         prep.second.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
-        if (!prep.second.contains("APK_COPIED")) log("INJECT PROBLEM: daemon APK copy failed - check root grant")
+        if (!prep.second.contains("APK_COPIED")) {
+            log("INJECT PROBLEM: daemon APK copy failed - check root grant")
+            lastError = "Daemon APK copy failed (exit=" + prep.first + "). Check root grant for XENO in KernelSU."
+            log("MIC STATUS: NOT READY - copy failed")
+            return lastError
+        }
         val launch = su(
             "rm -f /data/local/tmp/xeno_vmic.log; " +
             "CLASSPATH=/data/local/tmp/xeno_vmic.apk setsid app_process /system/bin --nice-name=xeno_vmic " +
             "com.xeno.soundboard.InjectorMain $PORT " + android.os.Process.myUid() + " " +
-            "</dev/null >/data/local/tmp/xeno_vmic.log 2>&1 & echo DAEMON_PID=\$!"
+            "</dev/null >/data/local/tmp/xeno_vmic.log 2>&1 & echo \$! >/data/local/tmp/xeno_vmic.pid; " +
+            "echo DAEMON_PID=\$(cat /data/local/tmp/xeno_vmic.pid); sleep 1; " +
+            "kill -0 \$(cat /data/local/tmp/xeno_vmic.pid) 2>/dev/null && echo DAEMON_ALIVE || echo DAEMON_DEAD; " +
+            "cat /data/local/tmp/xeno_vmic.log 2>/dev/null"
         )
-        log("INJECT step 3/5: daemon launch exit=" + launch.first + " " + launch.second.trim().replace("\n", " "))
+        log("INJECT step 3/5: daemon launch exit=" + launch.first)
+        launch.second.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
         var sock: Socket? = null
         var readyLine = ""
         for (i in 0 until 30) {
@@ -123,12 +139,12 @@ object VirtualMicEngine {
         }
         if (sock == null) {
             val dump = su("echo ---daemon-log---; cat /data/local/tmp/xeno_vmic.log 2>/dev/null; " +
-                "echo ---ps---; ps -A 2>/dev/null | grep -i 'xeno[_]vmic'; echo ---end---").second
+                "echo ---ps---; ps -A 2>/dev/null | grep -i '[I]njectorMain\|xeno_vmic'; cat /proc/\$(cat /data/local/tmp/xeno_vmic.pid 2>/dev/null)/cmdline 2>/dev/null | tr '\\0' ' '; echo; echo ---end---").second
             dump.lineSequence().filter { it.isNotBlank() }.forEach { log("  $it") }
             lastError = "Injector daemon did not reach READY. See terminal log lines above."
             log("INJECT PROBLEM: daemon did not reach READY (step 4/5 failed)")
             log("MIC STATUS: NOT READY - injector daemon problem, see daemon lines above")
-            su("pkill -f 'xeno[_]vmic' 2>/dev/null; echo killed")
+            su("kill \$(cat /data/local/tmp/xeno_vmic.pid 2>/dev/null) 2>/dev/null; pkill -f '[I]njectorMain' 2>/dev/null; echo killed")
             return lastError + "\n" + dump.trim()
         }
         log("Injector: $readyLine")
@@ -160,7 +176,7 @@ object VirtualMicEngine {
         try { socket?.close() } catch (_: Exception) {}
         out = null; socket = null
         mixThread = null
-        Thread { su("pkill -f 'xeno[_]vmic' 2>/dev/null; echo stopped") }.start()
+        Thread { su("kill \$(cat /data/local/tmp/xeno_vmic.pid 2>/dev/null) 2>/dev/null; pkill -f '[I]njectorMain' 2>/dev/null; echo stopped") }.start()
     }
 
     private fun startMixer(ctx: Context, log: (String) -> Unit = {}) {
