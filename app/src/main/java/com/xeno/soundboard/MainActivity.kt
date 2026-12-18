@@ -54,7 +54,13 @@ class MainActivity : Activity() {
     private var gridBox: GridLayout? = null
     private var statusView: TextView? = null
     private var terminalView: TextView? = null
-    private var terminalLog: String = ""
+    private var terminalScroll: ScrollView? = null
+    // v4.1 real-time log: TerminalLog bus pushes every line to this
+    // listener on the main thread; ScrollView auto-scrolls to newest.
+    private val terminalListener: (String) -> Unit = { text ->
+        terminalView?.text = text.ifEmpty { "XENO terminal ready. Tap START GAMING MODE." }
+        terminalScroll?.post { terminalScroll?.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
     private var tab = "home"
@@ -75,6 +81,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TerminalLog.addListener(terminalListener)
         pads = PadStore.load(this)
         showPortalSplash()
     }
@@ -1143,16 +1150,22 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, dp(4))
         })
         terminalView = TextView(this).apply {
-            text = terminalLog.ifEmpty { "XENO terminal ready. Tap START GAMING MODE." }
+            text = TerminalLog.snapshot().ifEmpty { "XENO terminal ready. Tap START GAMING MODE." }
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(0xFF7CFFB2.toInt())
-            setBackgroundColor(0xFF050505.toInt())
+            setTextIsSelectable(true)
             setPadding(dp(10), dp(8), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(150))
         }
-        tools.addView(terminalView)
+        terminalScroll = ScrollView(this).apply {
+            setBackgroundColor(0xFF050505.toInt())
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(180))
+            addView(terminalView)
+            post { fullScroll(ScrollView.FOCUS_DOWN) }
+        }
+        tools.addView(terminalScroll)
         tools.addView(toggleRow("Auto-hide when typing", "auto_hide_typing", true))
         tools.addView(toggleRow("Pin floating panel", "pin_panel", false))
         tools.addView(toggleRow("Stop all sounds on game exit", "stop_on_exit", true))
@@ -1820,10 +1833,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {}
     }
 
-    private fun appendLog(line: String) {
-        terminalLog = (terminalLog + "\n> " + line).takeLast(6000)
-        runOnUiThread { terminalView?.text = terminalLog }
-    }
+    private fun appendLog(line: String) = TerminalLog.add(line)
 
     // START GAMING MODE boost: permissions -> root -> virtual mic inject ->
     // floating panel (over game only) -> launch Free Fire. Safe routes only:
@@ -1890,6 +1900,7 @@ class MainActivity : Activity() {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     override fun onDestroy() {
+        TerminalLog.removeListener(terminalListener)
         try { recorder?.release() } catch (_: Exception) {}
         super.onDestroy()
     }

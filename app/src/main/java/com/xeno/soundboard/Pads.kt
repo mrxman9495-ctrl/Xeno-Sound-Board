@@ -248,6 +248,8 @@ object SoundEngine {
         currentPadId = pad.id
         // v3.6 open-source injector: clip PCM mixes with real voice into
         // the virtual mic feed instead of speaker/remote_submix playback.
+        TerminalLog.add("clip tap: " + pad.name + " inject=" + RootManager.injectEnabled(ctx) +
+            " engineRunning=" + VirtualMicEngine.running)
         if (RootManager.injectEnabled(ctx) && VirtualMicEngine.running) {
             lastRoutedDevice = "virtual mic injector (voice + clip mix)"
             VirtualMicEngine.onClipFinished = {
@@ -268,6 +270,7 @@ object SoundEngine {
             // Virtual mic route: play into remote_submix output so the HAL
             // loops it to the remote_submix input the policy now selects.
             if (RootManager.injectEnabled(ctx)) {
+                TerminalLog.add("clip WARNING: injector not running, fallback remote_submix/speaker route")
                 MicMixer.start(ctx) // user voice mixes with the clip
                 try {
                     val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
