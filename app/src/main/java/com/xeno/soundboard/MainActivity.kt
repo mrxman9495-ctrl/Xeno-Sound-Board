@@ -285,11 +285,8 @@ class MainActivity : Activity() {
 
     private fun showTab(key: String) {
         tab = key
-        // Gaming Mode is landscape portal layout like the reference;
-        // every other page stays portrait.
-        requestedOrientation = if (key == "gaming")
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        // Whole app is landscape portal layout like the reference.
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         if (key == "favorites") selectedCategory = Categories.FAVORITES
         if (key == "home") { selectedCategory = Categories.ALL; searchQuery = "" }
         refreshNav()
@@ -952,12 +949,7 @@ class MainActivity : Activity() {
         mic.addView(patchRow2)
         rightCol.addView(mic)
 
-        statusView = label(
-            "Headphone note: with a headphone, speaker sound does not reach the mic, " +
-                "so teammates will not hear it without a working mic. " +
-                "No fake success is shown - compatibility is checked on your device.",
-            13f, muted
-        )
+        statusView = label("", 13f, muted)
         rightCol.addView(statusView)
         rightCol.addView(label(
             "Warning: temporary (per-boot) root is lost on restart/power-off. " +
@@ -1367,13 +1359,15 @@ class MainActivity : Activity() {
     private fun importAudio(uri: Uri): Boolean {
         return try {
             val name = queryName(uri) ?: "My Sound"
-            val ext = name.substringAfterLast('.', "mp3").lowercase()
-            if (ext !in listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")) return false
+            var ext = name.substringAfterLast('.', "mp3").lowercase()
+            // Picker already filters audio/*; unknown extension still imports.
+            if (ext !in listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")) ext = "mp3"
             val dest = File(PadStore.soundsDir(this),
                 "pad_${System.currentTimeMillis()}_${(0..9999).random()}.$ext")
             contentResolver.openInputStream(uri)?.use { input ->
                 dest.outputStream().use { input.copyTo(it) }
             } ?: return false
+            if (dest.length() == 0L) { dest.delete(); return false }
             val cat = if (selectedCategory in listOf(Categories.ALL, Categories.FAVORITES))
                 "My Clips" else selectedCategory
             pads.add(Pad(
@@ -1400,7 +1394,8 @@ class MainActivity : Activity() {
                 if (added > 0) {
                     PadStore.save(this, pads)
                     toast("$added clip(s) added")
-                    showTab(if (tab == "settings" || tab == "gaming") "library" else tab)
+                    selectedCategory = Categories.ALL; searchQuery = ""
+                    showTab("home")
                 } else toast("Could not add audio (use MP3/WAV/OGG/M4A)")
             }
             103 -> {
@@ -1426,7 +1421,7 @@ class MainActivity : Activity() {
                         if (added > 0) {
                             PadStore.save(this, pads)
                             toast("Folder import done: $added clip(s)")
-                            showTab("library")
+                            selectedCategory = Categories.ALL; showTab("home")
                         } else toast("No audio found in that folder")
                     }
                 }.start()
@@ -1439,7 +1434,7 @@ class MainActivity : Activity() {
                         if (added > 0) {
                             PadStore.save(this, pads)
                             toast("Pack import done: $added clip(s)")
-                            showTab("library")
+                            selectedCategory = Categories.ALL; showTab("home")
                         } else toast("No audio found in that pack")
                     }
                 }.start()

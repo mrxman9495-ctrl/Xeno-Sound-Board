@@ -92,6 +92,26 @@ object PadStore {
             prefs.edit().putBoolean("seeded_v6", true).apply()
             save(ctx, out)
         }
+        // Recovery: any audio file already copied into sounds/ but missing
+        // from pads_json (save lost / older bug) is re-added so imported
+        // clips always show on Home + floating panel after restart.
+        try {
+            val known = out.map { it.path }.toHashSet()
+            val orphans = soundsDir(ctx).listFiles()?.filter {
+                it.isFile && it.length() > 0 && it.absolutePath !in known &&
+                    it.extension.lowercase() in listOf("mp3","wav","ogg","m4a","aac","flac")
+            } ?: emptyList()
+            if (orphans.isNotEmpty()) {
+                for (f in orphans.sortedBy { it.lastModified() }) {
+                    out.add(Pad(f.lastModified(), f.nameWithoutExtension
+                        .replace(Regex("^(pad|pack|voice)_\\d+_?\\d*"), "My Sound")
+                        .ifBlank { "My Sound" },
+                        "file", f.absolutePath, color = out.size % colors.size,
+                        category = "My Clips"))
+                }
+                save(ctx, out)
+            }
+        } catch (_: Exception) {}
         return out
     }
 
@@ -106,8 +126,10 @@ object PadStore {
                     .put("thumb", p.thumb).put("rate", p.rate)
             )
         }
+        // commit (not apply): imported clips must survive an immediate
+        // restart / process kill right after import.
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY, arr.toString()).apply()
+            .putString(KEY, arr.toString()).commit()
     }
 
     fun customCategories(ctx: Context): MutableList<String> {
