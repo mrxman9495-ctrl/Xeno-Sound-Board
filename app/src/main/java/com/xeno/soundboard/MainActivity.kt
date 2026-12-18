@@ -901,13 +901,13 @@ class MainActivity : Activity() {
             }
             if (turningOn && !RootManager.lastCompatible(this)) {
                 AlertDialog.Builder(this)
-                    .setTitle("Try experimental mic route?")
+                    .setTitle("Turn on virtual mic?")
                     .setMessage(
-                        "snd-aloop is missing, so Inject will try the remote_submix " +
-                        "audio-policy route: backup saved, bind-mount only (no reboot, " +
-                        "no flash), audioserver restarts for a few seconds. Your real " +
-                        "mic voice will not be mixed in while ON. Rollback restores it. " +
-                        "Close Free Fire first. Only a real voice-chat test proves it works."
+                        "Inject uses the open-source AudioPolicy injector route " +
+                        "(Android 13+, no snd-aloop, no reboot, no flash). Your real " +
+                        "voice and clips mix into the mic feed. Turn Inject OFF to " +
+                        "restore the normal mic. Only a real voice-chat test proves " +
+                        "teammates hear it."
                     )
                     .setPositiveButton("Try Inject") { _, _ -> doInject() }
                     .setNegativeButton("Cancel", null).show()

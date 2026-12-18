@@ -172,7 +172,9 @@ object RootManager {
             append("Virtual/loopback mic input: ${if (loopbackHint) "present" else "MISSING"}\n")
             append("remote_submix: ${if (remoteSubmix) "present (games do not select it as mic)" else "missing"}\n")
             append("tinymix: ${if (tinymix) "present (bundled native arm64)" else "MISSING"}\n")
-            append("XENO Virtual Mic module: ${if (moduleInstalled) "installed" else "not installed"}\n\n")
+            append("XENO Virtual Mic module: ${if (moduleInstalled) "installed" else "not installed"}\n")
+            append("Open-source injector route (Android 13+, no snd-aloop): " +
+                if (Build.VERSION.SDK_INT >= 33) "available - Inject uses it first\n\n" else "needs Android 13+\n\n")
             if (compatible) {
                 append("COMPATIBLE: this device has the pieces a virtual mic needs. " +
                     "Use Export Patch ZIP / Apply Patch, then Verify. Even then, only a " +
@@ -205,10 +207,24 @@ object RootManager {
             setInjectEnabled(ctx, false)
             return "Virtual Mic Inject unavailable: root permission not granted yet.\n\n" + s.detail
         }
+        if (!enable) {
+            VirtualMicEngine.stop()
+            if (experimentalRouteOn(ctx)) return experimentalRollback(ctx)
+            setInjectEnabled(ctx, false)
+            return "Virtual Mic Inject: OFF. Injector stopped, real mic restored."
+        }
+        // v3.6 primary route (all Android 13+ phones, no snd-aloop):
+        // open-source AudioPolicy injector (VirtuMic technique, MIT).
+        val injectorMsg = VirtualMicEngine.start(ctx)
+        if (VirtualMicEngine.running) {
+            setInjectEnabled(ctx, true)
+            return injectorMsg
+        }
         if (!s.compatible) {
-            // Alternative route without snd-aloop: remote_submix HAL loopback.
+            // Fallback route without snd-aloop: remote_submix HAL loopback.
             if (s.remoteSubmix) {
-                return if (enable) experimentalApply(ctx, s) else experimentalRollback(ctx)
+                return "Injector route failed, trying fallback.\n" + injectorMsg +
+                    "\n\n" + experimentalApply(ctx, s)
             }
             setInjectEnabled(ctx, false)
             return "Virtual Mic Inject could NOT be enabled on this device.\n\n" + s.detail
@@ -276,6 +292,7 @@ object RootManager {
     }
 
     fun rollback(ctx: Context): String {
+        VirtualMicEngine.stop()
         val exp = if (experimentalRouteOn(ctx)) experimentalRollback(ctx) + "\n" else ""
         val out = su("rm -rf /data/adb/modules/xeno_virtual_mic; echo rolled-back").second
         setInjectEnabled(ctx, false)
