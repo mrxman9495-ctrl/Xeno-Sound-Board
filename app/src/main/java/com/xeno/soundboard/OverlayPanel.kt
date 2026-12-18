@@ -143,10 +143,10 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(TextView(ctx).apply {
-            text = "XENO  SOUND PRO"
-            setTextColor(neon); textSize = 14f
+            text = "XENO"
+            setTextColor(neon); textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.12f
+            maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         fun headBtn(label: String, action: () -> Unit): Button = Button(ctx).apply {
@@ -167,7 +167,8 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             text = when {
                 RootManager.injectEnabled(ctx) -> "MIC: INJECT ON"
                 RootManager.rootGranted(ctx) && RootManager.lastCompatible(ctx) -> "MIC: READY"
-                RootManager.rootGranted(ctx) -> "MIC: NOT COMPATIBLE"
+                RootManager.experimentalRouteOn(ctx) -> "MIC: EXP ON"
+                RootManager.rootGranted(ctx) -> "MIC: TAP INJECT"
                 else -> "MIC: SPEAKER"
             }
             textSize = 10f; typeface = Typeface.DEFAULT_BOLD
@@ -331,6 +332,11 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         try { wm.addView(root, params) } catch (_: Exception) { panel = null }
     }
 
+    private fun cleanName(name: String): String =
+        name.replace(Regex("(?i)[-_ ]*made[-_ ]*with[-_ ]*voicemod.*$"), "")
+            .replace('_', ' ').replace('-', ' ').trim()
+            .ifEmpty { name }
+
     private fun refreshGrid() {
         val grid = gridRef ?: return
         val ctxLocal = ctx
@@ -359,10 +365,13 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
                 val playing = SoundEngine.isPlaying(pad.id)
                 val accent = PadStore.accents[pad.color % PadStore.accents.size]
                 val btn = Button(ctxLocal).apply {
-                    text = (if (playing) "■ " else "▶ ") + pad.name +
+                    text = (if (playing) "■ " else "▶ ") + cleanName(pad.name) +
                         if (pad.favorite) " ★" else ""
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
                     setTextColor(if (playing) 0xFF04121F.toInt() else Color.WHITE)
-                    textSize = 12f; isAllCaps = false
+                    textSize = 11f; isAllCaps = false
                     gravity = Gravity.CENTER
                     background = GradientDrawable(
                         GradientDrawable.Orientation.TL_BR,
