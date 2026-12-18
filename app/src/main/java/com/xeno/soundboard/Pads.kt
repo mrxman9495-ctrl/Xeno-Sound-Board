@@ -39,12 +39,12 @@ object PadStore {
     private const val KEY = "pads_json"
 
     val colors = intArrayOf(
-        0xFF0B1E33.toInt(), 0xFF10182B.toInt(), 0xFF0A2436.toInt(),
-        0xFF161A2E.toInt(), 0xFF0D2030.toInt(), 0xFF121226.toInt()
+        0xFF2A1508.toInt(), 0xFF241109.toInt(), 0xFF2E1808.toInt(),
+        0xFF2A1208.toInt(), 0xFF301708.toInt(), 0xFF261008.toInt()
     )
     val accents = intArrayOf(
-        0xFF00C8FF.toInt(), 0xFF2E7DFF.toInt(), 0xFF00E5C7.toInt(),
-        0xFFB04DFF.toInt(), 0xFF00A8FF.toInt(), 0xFF38BDF8.toInt()
+        0xFFFF7A00.toInt(), 0xFFE53935.toInt(), 0xFFFFB300.toInt(),
+        0xFFB71C1C.toInt(), 0xFFFF5722.toInt(), 0xFFFF9800.toInt()
     )
 
     // No preset sounds at all: library starts empty, user imports custom clips only.
@@ -187,6 +187,7 @@ object SoundEngine {
     fun isPlaying(padId: Long): Boolean = currentPadId == padId
 
     fun stop() {
+        MicMixer.stop()
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
         player = null
@@ -213,6 +214,7 @@ object SoundEngine {
             // Virtual mic route: play into remote_submix output so the HAL
             // loops it to the remote_submix input the policy now selects.
             if (RootManager.injectEnabled(ctx)) {
+                MicMixer.start(ctx) // user voice mixes with the clip
                 try {
                     val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     val sub = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -243,4 +245,73 @@ object SoundEngine {
         notifyStatus()
     }
 
+}
+
+/**
+ * Mic mix: while inject route is ON, capture the real microphone and play
+ * it into the remote_submix output, so the user's own voice goes together
+ * with the clip. Best-effort; stops cleanly, never fakes success.
+ */
+object MicMixer {
+    @Volatile private var running = false
+    private var thread: Thread? = null
+    var active: Boolean = false
+        private set
+
+    fun start(ctx: Context) {
+        if (running) return
+        if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        running = true
+        thread = Thread {
+            var rec: android.media.AudioRecord? = null
+            var track: android.media.AudioTrack? = null
+            try {
+                val rate = 16000
+                val minIn = android.media.AudioRecord.getMinBufferSize(rate,
+                    android.media.AudioFormat.CHANNEL_IN_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT)
+                val minOut = android.media.AudioTrack.getMinBufferSize(rate,
+                    android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT)
+                if (minIn <= 0 || minOut <= 0) return@Thread
+                rec = android.media.AudioRecord(
+                    android.media.MediaRecorder.AudioSource.MIC, rate,
+                    android.media.AudioFormat.CHANNEL_IN_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, minIn * 2)
+                track = android.media.AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    .setAudioFormat(android.media.AudioFormat.Builder()
+                        .setSampleRate(rate)
+                        .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setBufferSizeInBytes(minOut * 2)
+                    .setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
+                try {
+                    val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val sub = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }
+                    if (sub != null) track.setPreferredDevice(sub)
+                } catch (_: Exception) {}
+                if (rec.state != android.media.AudioRecord.STATE_INITIALIZED) return@Thread
+                rec.startRecording(); track.play(); active = true
+                val buf = ByteArray(minIn)
+                while (running) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n > 0) track.write(buf, 0, n)
+                }
+            } catch (_: Exception) {
+            } finally {
+                active = false
+                try { rec?.stop() } catch (_: Exception) {}
+                try { rec?.release() } catch (_: Exception) {}
+                try { track?.stop() } catch (_: Exception) {}
+                try { track?.release() } catch (_: Exception) {}
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    fun stop() { running = false; thread = null }
 }

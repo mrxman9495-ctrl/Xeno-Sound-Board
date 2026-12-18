@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 
 /**
  * Gaming mode service: floating panel + Free Fire / MAX foreground
@@ -28,6 +29,7 @@ class OverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var gameWasForeground = false
     private var polling = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     companion object {
         const val ACTION_STOP = "com.xeno.soundboard.ACTION_STOP_PANEL"
@@ -48,6 +50,14 @@ class OverlayService : Service() {
         }
         PanelState.setEnabled(this, true)
         startForegroundNotification()
+        // Wake lock only while gaming mode is ON; released on OFF.
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xeno:gaming")
+                    .apply { setReferenceCounted(false); acquire(4 * 60 * 60 * 1000L) }
+            }
+        } catch (_: Exception) {}
         if (panel == null) {
             panel = OverlayPanel(this) { stopPanelAndSelf() }.also { it.show() }
         }
@@ -55,11 +65,15 @@ class OverlayService : Service() {
             panel?.expand()
         }
         startPolling()
-        return START_NOT_STICKY
+        // Sticky: if Android kills the service during a game, restart it
+        // (panel state is checked in polling; explicit OFF still stops).
+        return START_STICKY
     }
 
     /** Full OFF: overlay gone, sound stopped, service + notification gone. */
     fun stopPanelAndSelf() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        wakeLock = null
         PanelState.setEnabled(this, false)
         polling = false
         handler.removeCallbacksAndMessages(null)

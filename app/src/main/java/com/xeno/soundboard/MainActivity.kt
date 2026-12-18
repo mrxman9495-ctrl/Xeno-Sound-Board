@@ -35,8 +35,8 @@ import java.io.File
 import java.util.zip.ZipInputStream
 
 /**
- * XENO SOUND PRO v3.0 - English-only premium gaming soundboard.
- * Home / Favorites / Gaming / Library / Settings, neon blue + purple
+ * XENO SOUND PRO v3.2 - English-only premium gaming soundboard.
+ * Home / Favorites / Gaming / Library / Settings, orange/red/black portal
  * glass UI matching the user's reference designs. Empty library: no
  * preset sounds, the user imports custom clips only.
  */
@@ -57,11 +57,11 @@ class MainActivity : Activity() {
     private var lastRootStatus: RootStatus? = null
     private val durationCache = mutableMapOf<String, String>()
 
-    private val neon = 0xFF00E5FF.toInt()
-    private val blue = 0xFF2E7DFF.toInt()
-    private val purple = 0xFFD500F9.toInt()
+    private val neon = 0xFFFF7A00.toInt()
+    private val blue = 0xFFE53935.toInt()
+    private val deepRed = 0xFFB71C1C.toInt()
     private val graphite = 0xCC0D1424.toInt()
-    private val muted = 0xFF9DB4D8.toInt()
+    private val muted = 0xFFD8B4A0.toInt()
     private val green = 0xFF2EE66B.toInt()
     private val red = 0xFFFF5252.toInt()
 
@@ -99,22 +99,22 @@ class MainActivity : Activity() {
         val frame = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF010208.toInt(), 0xFF061A33.toInt(), 0xFF1B0533.toInt()))
+                intArrayOf(0xFF0A0302.toInt(), 0xFF2A0E05.toInt(), 0xFF1A0505.toInt()))
         }
         val ring = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0x2200E5FF)
+                setColor(0x22FF7A00)
                 setStroke(dp(4), neon)
             }
             layoutParams = FrameLayout.LayoutParams(dp(240), dp(240), Gravity.CENTER)
-            scaleX = 0.2f; scaleY = 0.2f; alpha = 0f
+            scaleX = 0.2f; scaleY = 0.2f; alpha = 0f; rotation = -24f
         }
         val ring2 = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(0x00000000)
-                setStroke(dp(2), purple)
+                setStroke(dp(2), deepRed)
             }
             layoutParams = FrameLayout.LayoutParams(dp(290), dp(290), Gravity.CENTER)
             scaleX = 0.2f; scaleY = 0.2f; alpha = 0f; rotation = 0f
@@ -123,7 +123,7 @@ class MainActivity : Activity() {
             setImageResource(R.drawable.xeno_logo)
             scaleType = ImageView.ScaleType.CENTER_CROP
             layoutParams = FrameLayout.LayoutParams(dp(170), dp(170), Gravity.CENTER)
-            scaleX = 0.1f; scaleY = 0.1f; alpha = 0f
+            scaleX = 0.1f; scaleY = 0.1f; alpha = 0f; rotation = -18f
         }
         val title = label("XENO SOUND PRO", 22f, neon, bold = true).apply {
             gravity = Gravity.CENTER; alpha = 0f
@@ -139,9 +139,12 @@ class MainActivity : Activity() {
             buildShell(); showTab("home")
         }
         frame.setOnClickListener { finish() }
-        ring.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(700).start()
+        // Portal opens tilted/slanted, then settles straight.
+        frame.rotation = -6f
+        frame.animate().rotation(0f).setDuration(1200).start()
+        ring.animate().scaleX(1f).scaleY(1f).alpha(1f).rotation(0f).setDuration(900).start()
         ring2.animate().scaleX(1f).scaleY(1f).alpha(0.9f).rotation(180f).setDuration(1100).start()
-        logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(250).setDuration(800).start()
+        logo.animate().scaleX(1f).scaleY(1f).alpha(1f).rotation(0f).setStartDelay(250).setDuration(900).start()
         title.animate().alpha(1f).setStartDelay(600).setDuration(500).start()
         frame.postDelayed({ finish() }, 1600)
     }
@@ -153,7 +156,7 @@ class MainActivity : Activity() {
             cornerRadius = dp(radius).toFloat(); setColor(fill); setStroke(dp(1), stroke)
         }
 
-    private fun grad(radius: Int = 18, colors: IntArray = intArrayOf(neon, blue, purple)): GradientDrawable =
+    private fun grad(radius: Int = 18, colors: IntArray = intArrayOf(neon, blue, deepRed)): GradientDrawable =
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
             cornerRadius = dp(radius).toFloat()
         }
@@ -200,7 +203,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF010208.toInt(), 0xFF061A33.toInt(), 0xFF1B0533.toInt())
+                intArrayOf(0xFF0A0302.toInt(), 0xFF2A0E05.toInt(), 0xFF1A0505.toInt())
             )
         }
         contentBox = LinearLayout(this).apply {
@@ -215,7 +218,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(8), dp(6), dp(8), dp(8))
             background = GradientDrawable().apply {
-                setColor(0xF2050816.toInt()); setStroke(dp(1), 0xFF1D3A6B.toInt())
+                setColor(0xF2050816.toInt()); setStroke(dp(1), 0xFF6B2D1D.toInt())
             }
         }
         root.addView(navBox)
@@ -308,7 +311,7 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF061A3A.toInt(), 0xFF0A0F2E.toInt(), 0xFF1B0B3A.toInt())
+                intArrayOf(0xFF331105.toInt(), 0xFF1A0A05.toInt(), 0xFF2A0A05.toInt())
             ).apply { cornerRadius = dp(24).toFloat(); setStroke(dp(1), neon) }
             elevation = dp(10).toFloat()
             layoutParams = LinearLayout.LayoutParams(
@@ -325,7 +328,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         texts.addView(label("XENO", 29f, neon, bold = true).apply { letterSpacing = 0.08f })
-        texts.addView(label("SOUND PRO", 29f, purple, bold = true).apply { letterSpacing = 0.08f })
+        texts.addView(label("SOUND PRO", 29f, deepRed, bold = true).apply { letterSpacing = 0.08f })
         texts.addView(label("Premium Gaming Soundboard", 12f, Color.WHITE, bold = true))
         texts.addView(label("Play - Laugh - Dominate", 12f, muted))
         texts.addView(label("~ ~ ~ ~ ~ ~ ~ ~", 12f, neon))
@@ -378,7 +381,7 @@ class MainActivity : Activity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
                 setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = if (selected) grad(18) else glass(18, 0xCC0A1428.toInt(), 0xFF1D4E8B.toInt())
+                background = if (selected) grad(18) else glass(18, 0xCC0A1428.toInt(), 0xFF8B3A1D.toInt())
                 layoutParams = LinearLayout.LayoutParams(dp(96), dp(74))
                     .apply { setMargins(0, 0, dp(8), dp(10)) }
                 elevation = dp(6).toFloat()
@@ -418,33 +421,16 @@ class MainActivity : Activity() {
     }
 
     private fun buildHome() {
-        contentBox.addView(homeHeader())
-        searchBar()
-        categoryChips { showTab("home") }
-        sectionTitle("Trending Sounds", "library")
+        // Clear Home: only title, one + Import button, voice packs.
+        contentBox.addView(label("XENO SOUND PRO", 30f, neon, bold = true).apply {
+            letterSpacing = 0.06f
+        })
+        contentBox.addView(actionButton("+ Import", R.drawable.ic_plus, primary = true) { pickAudio() })
         gridBox = GridLayout(this).apply { columnCount = 3 }
         contentBox.addView(gridBox)
         refreshGrid()
-
-        sectionTitle("Bangla Viral Memes & Reactions", "library")
-        val viral = pads.filter {
-            it.category in listOf("Bangla Funny Clips", "Dipjol-Style Viral Meme",
-                "Bangla Movie Funny Dialogues", "Facebook Memes", "Viral Memes", "Reactions")
-        }.take(6)
-        if (viral.isEmpty()) {
-            contentBox.addView(label(
-                "No clips yet. Import your own Bangla funny clips and they will appear here.",
-                13f, muted
-            ))
-        } else {
-            for (pad in viral) contentBox.addView(wideCard(pad))
-        }
-
-        val banner = cardBox(purple)
-        banner.addView(label("Gaming Mode Ready!", 17f, Color.WHITE, bold = true))
-        banner.addView(label("Play sounds in game with the floating panel.", 13f, muted))
-        banner.addView(actionButton("Enable Now", R.drawable.ic_game, primary = true) { showTab("gaming") })
-        contentBox.addView(banner)
+        if (pads.isEmpty()) contentBox.addView(label(
+            "No voice packs yet. Tap + Import to add your clips.", 13f, muted))
     }
 
     private fun wideCard(pad: Pad): View {
@@ -455,7 +441,7 @@ class MainActivity : Activity() {
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(0xCC0A2A44.toInt(), 0xCC1B0B3A.toInt())
-            ).apply { cornerRadius = dp(20).toFloat(); setStroke(dp(1), if (playing) neon else purple) }
+            ).apply { cornerRadius = dp(20).toFloat(); setStroke(dp(1), if (playing) neon else deepRed) }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(4), 0, dp(4)) }
@@ -501,7 +487,6 @@ class MainActivity : Activity() {
     }
 
     private fun buildLibrary(favoritesOnly: Boolean) {
-        contentBox.addView(homeHeader())
         contentBox.addView(label(if (favoritesOnly) "Favorites" else "Library", 22f, neon, bold = true))
         searchBar()
         if (!favoritesOnly) categoryChips { showTab("library") }
@@ -576,7 +561,7 @@ class MainActivity : Activity() {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
-                    if (playing) 0xFF0B3550.toInt() else PadStore.colors[pad.color % PadStore.colors.size],
+                    if (playing) 0xFF4A2408.toInt() else PadStore.colors[pad.color % PadStore.colors.size],
                     0xCC120A2E.toInt()
                 )
             ).apply {
@@ -641,7 +626,7 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = glass(16, 0xCC0A1428.toInt(), 0xFF1D4E8B.toInt())
+            background = glass(16, 0xCC0A1428.toInt(), 0xFF8B3A1D.toInt())
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(4), 0, dp(4)) }
@@ -723,7 +708,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                colors = intArrayOf(neon, blue, purple)
+                colors = intArrayOf(neon, blue, deepRed)
                 gradientType = GradientDrawable.RADIAL_GRADIENT
                 gradientRadius = dp(90).toFloat()
                 setStroke(dp(2), neon)
@@ -750,7 +735,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) { toast("Could not open Settings") }
         })
         permCard.addView(statusRow(
-            "Accessibility Service (Virtual Mic panel)",
+            "Accessibility Service (Mic panel)",
             if (accessibilityEnabled()) "GRANTED" else "TAP TO OPEN",
             accessibilityEnabled()
         ) {
@@ -769,6 +754,36 @@ class MainActivity : Activity() {
             if (RootManager.rootGranted(this)) "GRANTED" else "OPTIONAL / NOT REQUIRED",
             RootManager.rootGranted(this)
         ) { runRootCheck() })
+        val batteryOk = try {
+            (getSystemService(POWER_SERVICE) as android.os.PowerManager)
+                .isIgnoringBatteryOptimizations(packageName)
+        } catch (_: Exception) { false }
+        permCard.addView(statusRow(
+            "Battery: Never Sleep (anti auto-off)",
+            if (batteryOk) "GRANTED" else "TAP TO ALLOW",
+            batteryOk
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle("Keep XENO SOUND PRO awake in game")
+                .setMessage(
+                    "1. Tap Allow next and choose Allow / Unrestricted.\n" +
+                    "2. Samsung: Settings > Battery > Background usage limits > " +
+                    "Never sleeping apps > add XENO SOUND PRO.\n" +
+                    "3. Also set App battery usage to Unrestricted.\n" +
+                    "This uses official Android exemptions only."
+                )
+                .setPositiveButton("Allow") { _, _ ->
+                    try {
+                        startActivity(Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {
+                        try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                        catch (_: Exception) { toast("Could not open Settings") }
+                    }
+                }
+                .setNegativeButton("Later", null).show()
+        })
         contentBox.addView(permCard)
         contentBox.addView(label(
             "Accessibility is only for the panel and game detection - no auto-click, macro or cheat.",
@@ -776,15 +791,15 @@ class MainActivity : Activity() {
         ))
 
         // Virtual mic / root auto patch
-        val mic = cardBox(purple)
-        mic.addView(label("VIRTUAL AUDIO INJECTION", 17f, Color.WHITE, bold = true))
+        val mic = cardBox(deepRed)
+        mic.addView(label("AUDIO INJECTION", 17f, Color.WHITE, bold = true))
         val granted = RootManager.rootGranted(this)
         val compatible = RootManager.lastCompatible(this)
         val injectOn = RootManager.injectEnabled(this)
         mic.addView(label(
             when {
-                injectOn -> "Virtual Mic Inject: ON - test in a real voice chat to confirm."
-                granted && compatible -> "Root granted. Virtual Mic Inject is ready - one tap, no repeated permission."
+                injectOn -> "Mic Inject: ON - test in a real voice chat to confirm."
+                granted && compatible -> "Root granted. Mic Inject is ready - one tap, no repeated permission."
                 granted -> "Root granted, but this device was not compatible at last check (see report below)."
                 else -> "Root not granted yet. Enable Root Mode once; after permission, the one-click Inject option appears."
             },
@@ -810,7 +825,7 @@ class MainActivity : Activity() {
 
         // One-click inject: visible after root permission is granted.
         mic.addView(actionButton(
-            if (injectOn) "Virtual Mic Inject: ON (tap to turn OFF)" else "Virtual Mic Inject (one click)",
+            if (injectOn) "Mic Inject: ON (tap to turn OFF)" else "Mic Inject (one click)",
             R.drawable.ic_mic, primary = true
         ) {
             if (!PadStore.boolPref(this, "root_mode", false) && !RootManager.rootGranted(this)) {
@@ -827,7 +842,7 @@ class MainActivity : Activity() {
             }
             if (turningOn && !RootManager.lastCompatible(this)) {
                 AlertDialog.Builder(this)
-                    .setTitle("Try experimental virtual mic route?")
+                    .setTitle("Try experimental mic route?")
                     .setMessage(
                         "snd-aloop is missing, so Inject will try the remote_submix " +
                         "audio-policy route: backup saved, bind-mount only (no reboot, " +
@@ -862,8 +877,8 @@ class MainActivity : Activity() {
         })
         patchRow2.addView(patchBtn("Rollback") {
             AlertDialog.Builder(this)
-                .setTitle("Rollback virtual mic patch?")
-                .setMessage("This removes the XENO Virtual Mic module and turns Inject OFF. Original audio policy files were never overwritten.")
+                .setTitle("Rollback mic patch?")
+                .setMessage("This removes the XENO Mic module and turns Inject OFF. Original audio policy files were never overwritten.")
                 .setPositiveButton("Rollback") { _, _ ->
                     Thread {
                         val msg = RootManager.rollback(this)
@@ -877,7 +892,7 @@ class MainActivity : Activity() {
 
         statusView = label(
             "Headphone note: with a headphone, speaker sound does not reach the mic, " +
-                "so teammates will not hear it without a working virtual mic. " +
+                "so teammates will not hear it without a working mic. " +
                 "No fake success is shown - compatibility is checked on your device.",
             13f, muted
         )
@@ -946,7 +961,7 @@ class MainActivity : Activity() {
 
     private fun confirmApply() {
         AlertDialog.Builder(this)
-            .setTitle("Apply virtual mic patch?")
+            .setTitle("Apply mic patch?")
             .setMessage(
                 "The app will re-check compatibility first and refuse if this device " +
                     "is not compatible. A backup is saved before any change. " +
@@ -1001,10 +1016,10 @@ class MainActivity : Activity() {
     }
 
     private fun settingsSection(title: String): LinearLayout {
-        val box = cardBox(purple)
+        val box = cardBox(deepRed)
         box.addView(label(title, 15f, Color.WHITE, bold = true).apply {
             background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(blue, purple)
+                GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(blue, deepRed)
             ).apply { cornerRadius = dp(12).toFloat() }
             setPadding(dp(12), dp(8), dp(12), dp(8))
         })
@@ -1032,7 +1047,7 @@ class MainActivity : Activity() {
         audio.addView(toggleRow("Stop All Sounds on Game Exit", "stop_on_exit", true))
         audio.addView(toggleRow("Playback Fade-Out", "fade_out", true))
         audio.addView(label(
-            "Audio Routing: ${if (RootManager.injectEnabled(this)) "Virtual Microphone Injection" else "Speaker (virtual mic not active)"}",
+            "Audio Routing: ${if (RootManager.injectEnabled(this)) "Mic Injection" else "Speaker (mic not active)"}",
             13f, muted
         ))
         audio.addView(actionButton("Stop All Sounds", R.drawable.ic_stop) { SoundEngine.stop() })
@@ -1070,7 +1085,7 @@ class MainActivity : Activity() {
         })
         overlay.addView(toggleRow("Root Audio Mode (Optional)", "root_mode", false))
         overlay.addView(label(
-            "Root permission is asked once. After that, Virtual Mic Inject is one click in Gaming.",
+            "Root permission is asked once. After that, Mic Inject is one click in Gaming.",
             12f, muted
         ))
 
@@ -1103,7 +1118,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         })
-        about.addView(label("XENO SOUND PRO v3.0", 17f, Color.WHITE, bold = true).apply {
+        about.addView(label("XENO SOUND PRO v3.2", 17f, Color.WHITE, bold = true).apply {
             gravity = Gravity.CENTER
         })
         about.addView(label("Built for Free Fire & Free Fire MAX\nEmpty library - import your own clips.\nAndroid 10+ - Debug-signed build", 13f, muted).apply {

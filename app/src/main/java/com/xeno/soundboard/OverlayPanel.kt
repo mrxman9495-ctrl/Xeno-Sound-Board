@@ -33,8 +33,8 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
     private var selectedCategory: String = Categories.ALL
     private var gridRef: GridLayout? = null
 
-    private val neon = 0xFF00D4FF.toInt()
-    private val purple = 0xFFB04DFF.toInt()
+    private val neon = 0xFFFF7A00.toInt()
+    private val deepRed = 0xFFB71C1C.toInt()
     private val graphite = 0xF20A0E18.toInt()
 
     private fun overlayType(): Int =
@@ -135,6 +135,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             }
             elevation = dp(14).toFloat()
             alpha = PadStore.intPref(ctx, "panel_opacity", 95) / 100f
+            rotation = -1.2f // portal slanted frame
         }
 
         // Header: drag handle + title + stop/minimize/close
@@ -174,14 +175,13 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             textSize = 10f; typeface = Typeface.DEFAULT_BOLD
             setTextColor(if (RootManager.injectEnabled(ctx)) 0xFF2EE66B.toInt() else 0xFFFFC400.toInt())
             background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat(); setColor(0xCC0A1A33.toInt()); setStroke(dp(1), purple)
+                cornerRadius = dp(12).toFloat(); setColor(0xCC0A1A33.toInt()); setStroke(dp(1), deepRed)
             }
             setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(dp(4), 0, dp(4), 0) }
         })
-        header.addView(headBtn("STOP") { SoundEngine.stop(); refreshGrid() })
         header.addView(headBtn("—") { minimize() })
         header.addView(Button(ctx).apply {
             text = "OFF"; isAllCaps = false; textSize = 13f
@@ -199,43 +199,6 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             setOnClickListener { closeFully() }
         })
         root.addView(header)
-
-        // Category chips
-        val padsAll = PadStore.load(ctx)
-        val cats = listOf(Categories.ALL, Categories.FAVORITES) +
-            PadStore.allCategories(ctx).filter { c -> padsAll.any { it.category == c } }
-        val chipRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        for (cat in cats) {
-            val selected = cat == selectedCategory
-            chipRow.addView(Button(ctx).apply {
-                text = when (cat) {
-                    Categories.ALL -> "All"; Categories.FAVORITES -> "Favs"
-                    "Bangla Funny Clips" -> "Bangla Funny"
-                    "Dipjol-Style Viral Meme" -> "Dipjol"
-                    "Bangla Movie Funny Dialogues" -> "Movie"
-                    "Troll Sounds" -> "Troll"; "Gaming Reactions" -> "FF Sfx"
-                    else -> cat
-                }; isAllCaps = false; textSize = 11f
-                setTextColor(if (selected) 0xFF04121F.toInt() else Color.WHITE)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
-                    setColor(if (selected) neon else 0xCC12233F.toInt())
-                    setStroke(dp(1), neon)
-                }
-                setPadding(dp(12), dp(2), dp(12), dp(2))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)
-                ).apply { setMargins(0, dp(8), dp(6), dp(8)) }
-                setOnClickListener {
-                    selectedCategory = cat
-                    hidePanel(); buildPanel()
-                }
-            })
-        }
-        root.addView(HorizontalScrollView(ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(chipRow)
-        })
 
         val grid = GridLayout(ctx).apply { columnCount = if (landscape) 4 else 3 }
         gridRef = grid
@@ -279,20 +242,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             ).apply { setMargins(dp(6), 0, dp(6), 0) }
             setOnClickListener { SoundEngine.stop(); refreshGrid() }
         })
-        footer.addView(CheckBox(ctx).apply {
-            text = "Pin"; setTextColor(Color.WHITE); textSize = 12f
-            isChecked = PadStore.boolPref(ctx, "pin_panel", false)
-            setOnCheckedChangeListener { _, checked ->
-                PadStore.setBoolPref(ctx, "pin_panel", checked)
-            }
-        })
         root.addView(footer)
-        root.addView(TextView(ctx).apply {
-            text = "Tap = play/stop - Bubble long-press = panel OFF"
-            setTextColor(0xFF8FA8C8.toInt()); textSize = 11f
-            setPadding(0, dp(6), 0, 0)
-        })
-
         val params = WindowManager.LayoutParams(
             panelWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -344,11 +294,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             grid.removeAllViews()
             val pads = PadStore.load(ctxLocal)
             val vol = PadStore.volume(ctxLocal)
-            val shown = when (selectedCategory) {
-                Categories.ALL -> pads
-                Categories.FAVORITES -> pads.filter { it.favorite }
-                else -> pads.filter { it.category == selectedCategory }
-            }
+            val shown = pads // only user voice packs
             val landscape = ctxLocal.resources.displayMetrics.widthPixels >
                 ctxLocal.resources.displayMetrics.heightPixels
             val cols = if (landscape) 4 else 3
@@ -357,7 +303,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             if (shown.isEmpty()) {
                 grid.addView(TextView(ctxLocal).apply {
                     text = if (pads.isEmpty()) "Library empty - import clips in the app" else "No clips in this category"
-                    setTextColor(0xFF8FA8C8.toInt()); textSize = 13f
+                    setTextColor(0xFFD8B4A0.toInt()); textSize = 13f
                     setPadding(dp(8), dp(16), dp(8), dp(16))
                 })
             }
@@ -372,7 +318,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
                     maxLines = 2
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     setPadding(dp(6), dp(4), dp(6), dp(4))
-                    setTextColor(if (playing) 0xFF04121F.toInt() else Color.WHITE)
+                    setTextColor(if (playing) 0xFF1F0D04.toInt() else Color.WHITE)
                     textSize = 11f; isAllCaps = false
                     gravity = Gravity.CENTER
                     background = GradientDrawable(
