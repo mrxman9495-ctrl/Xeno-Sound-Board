@@ -56,9 +56,9 @@ class MainActivity : Activity() {
     private var lastRootStatus: RootStatus? = null
     private val durationCache = mutableMapOf<String, String>()
 
-    private val neon = 0xFF00D4FF.toInt()
+    private val neon = 0xFF00E5FF.toInt()
     private val blue = 0xFF2E7DFF.toInt()
-    private val purple = 0xFFB04DFF.toInt()
+    private val purple = 0xFFD500F9.toInt()
     private val graphite = 0xCC0D1424.toInt()
     private val muted = 0xFF9DB4D8.toInt()
     private val green = 0xFF2EE66B.toInt()
@@ -74,6 +74,24 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         SoundEngine.onStatusChanged = { runOnUiThread { refreshGrid() } }
+        // Refresh every permission status when returning from Settings:
+        // overlay / usage access / accessibility / mic / root are re-read
+        // live while rebuilding the current tab.
+        if (::contentBox.isInitialized) {
+            pads = PadStore.load(this)
+            val keepStatus = statusView?.text?.toString()
+            showTab(tab)
+            if (!keepStatus.isNullOrBlank() && tab == "gaming") statusView?.text = keepStatus
+        }
+    }
+
+    private fun accessibilityEnabled(): Boolean {
+        if (XenoAccessibilityService.instance != null) return true
+        return try {
+            val enabled = Settings.Secure.getString(
+                contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+            enabled.split(':').any { it.contains(packageName) }
+        } catch (_: Exception) { false }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -118,7 +136,7 @@ class MainActivity : Activity() {
     private fun cardBox(stroke: Int = neon): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(12), dp(16), dp(12))
-        background = glass(22, 0xCC0A1120.toInt(), stroke)
+        background = glass(26, 0xD90A1428.toInt(), stroke)
         elevation = dp(8).toFloat()
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -130,7 +148,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF02040C.toInt(), 0xFF071228.toInt(), 0xFF120A2E.toInt())
+                intArrayOf(0xFF010208.toInt(), 0xFF061A33.toInt(), 0xFF1B0533.toInt())
             )
         }
         contentBox = LinearLayout(this).apply {
@@ -680,12 +698,19 @@ class MainActivity : Activity() {
         })
         permCard.addView(statusRow(
             "Accessibility Service (Virtual Mic panel)",
-            if (XenoAccessibilityService.instance != null) "GRANTED" else "TAP TO OPEN",
-            XenoAccessibilityService.instance != null
+            if (accessibilityEnabled()) "GRANTED" else "TAP TO OPEN",
+            accessibilityEnabled()
         ) {
             try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             catch (_: Exception) { toast("Could not open Settings") }
         })
+        permCard.addView(statusRow(
+            "Microphone Permission",
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED) "GRANTED" else "TAP TO ALLOW",
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        ) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 201) })
         permCard.addView(statusRow(
             "Root Audio Injection Mode",
             if (RootManager.rootGranted(this)) "GRANTED" else "OPTIONAL / NOT REQUIRED",
@@ -985,8 +1010,8 @@ class MainActivity : Activity() {
             if (Settings.canDrawOverlays(this)) "GRANTED" else "NOT GRANTED",
             Settings.canDrawOverlays(this)) { requestOverlay() })
         overlay.addView(statusRow("Accessibility Permission",
-            if (XenoAccessibilityService.instance != null) "GRANTED" else "TAP TO OPEN",
-            XenoAccessibilityService.instance != null) {
+            if (accessibilityEnabled()) "GRANTED" else "TAP TO OPEN",
+            accessibilityEnabled()) {
             try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             catch (_: Exception) { toast("Could not open Settings") }
         })
