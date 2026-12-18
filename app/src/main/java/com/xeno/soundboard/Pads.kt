@@ -217,6 +217,7 @@ object PadStore {
 object SoundEngine {
     private var player: MediaPlayer? = null
     var currentPadId: Long = -1L
+    @Volatile private var reviveFailedAt = 0L
         private set
     var onStatusChanged: (() -> Unit)? = null
     var lastRoutedDevice: String = "unknown"
@@ -250,7 +251,31 @@ object SoundEngine {
         // the virtual mic feed instead of speaker/remote_submix playback.
         TerminalLog.add("clip tap: " + pad.name + " inject=" + RootManager.injectEnabled(ctx) +
             " engineRunning=" + VirtualMicEngine.running)
+        if (RootManager.injectEnabled(ctx) && !VirtualMicEngine.running &&
+            System.currentTimeMillis() - reviveFailedAt > 30000) {
+            // v4.5: READY earlier but engine died - revive BEFORE clip,
+            // never silently fall back to speaker.
+            lastRoutedDevice = "virtual mic injector (reviving)"
+            notifyStatus()
+            Thread {
+                if (VirtualMicEngine.ensureRunning(ctx)) {
+                    VirtualMicEngine.dumpAudioDiag("clip tap after revive")
+                    VirtualMicEngine.onClipFinished = {
+                        if (currentPadId == pad.id) { currentPadId = -1L; notifyStatus() }
+                    }
+                    VirtualMicEngine.playClip(pad.path, volume)
+                } else {
+                    reviveFailedAt = System.currentTimeMillis()
+                    TerminalLog.add("clip WARNING: revive failed, fallback speaker route")
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        currentPadId = -1L; play(ctx, pad, volume)
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            return
+        }
         if (RootManager.injectEnabled(ctx) && VirtualMicEngine.running) {
+            VirtualMicEngine.dumpAudioDiag("clip tap")
             lastRoutedDevice = "virtual mic injector (voice + clip mix)"
             VirtualMicEngine.onClipFinished = {
                 if (currentPadId == pad.id) { currentPadId = -1L; notifyStatus() }

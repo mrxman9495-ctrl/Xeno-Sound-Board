@@ -53,6 +53,10 @@ object VirtualMicEngine {
     @Volatile private var clipChunk: ShortArray? = null
     @Volatile private var clipPos = 0
     @Volatile var clipActive = false
+    @Volatile private var stopping = false
+    @Volatile private var appCtx: Context? = null
+    @Volatile private var lastDaemonSeen = 0L
+    private val startLock = Any()
         private set
     @Volatile private var clipVolume = 1f
 
@@ -75,7 +79,9 @@ object VirtualMicEngine {
      *  SELinux app-dir rules cannot block app_process reading it, setsid
      *  so the su session cannot kill the daemon on exit, and pkill uses
      *  the bracket trick so it never matches its own shell. */
-    fun start(ctx: Context, log: (String) -> Unit = {}): String {
+    fun start(ctx: Context, log: (String) -> Unit = {}): String = synchronized(startLock) {
+        appCtx = ctx.applicationContext
+        stopping = false
         if (running) { log("Injector already running (READY earlier)"); return "Virtual mic injector already running." }
         if (Build.VERSION.SDK_INT < 33) {
             lastError = "Android 13+ required for AudioPolicy injector (this phone: API ${Build.VERSION.SDK_INT})"
@@ -148,17 +154,14 @@ object VirtualMicEngine {
             return lastError + "\n" + dump.trim()
         }
         log("Injector: $readyLine")
-        // Real-time daemon log tail: daemon forwards its status lines on
-        // the same socket (daemon -> app direction is otherwise unused).
-        Thread {
-            try {
-                sock.getInputStream().bufferedReader().forEachLine { line ->
-                    if (line.isNotBlank()) TerminalLog.add("daemon: $line")
-                }
-            } catch (_: Exception) {}
-            if (running) TerminalLog.add("daemon: status stream closed")
-        }.apply { isDaemon = true; name = "xeno-vmic-logtail"; start() }
+        // v4.5 ROOT CAUSE: probe set soTimeout=3000 and never cleared it,
+        // so the log tail died ~3s after the last daemon line
+        // ("status stream closed") and the engine looked dead.
+        sock.soTimeout = 0
+        sock.keepAlive = true; sock.tcpNoDelay = true
+        lastDaemonSeen = System.currentTimeMillis()
         socket = sock
+        startLogTail(sock)
         out = BufferedOutputStream(sock.getOutputStream(), 65536)
         running = true
         startMixer(ctx.applicationContext, log)
@@ -169,7 +172,77 @@ object VirtualMicEngine {
             "Test in Free Fire voice chat to confirm teammates hear it."
     }
 
+    /** v4.5 revive: READY earlier but engine died (process/socket/daemon).
+     *  Clip tap calls this so a clip never silently falls to speaker. */
+    fun ensureRunning(ctx: Context, log: (String) -> Unit = { TerminalLog.add(it) }): Boolean {
+        if (running) return true
+        log("Injector REVIVE: engineRunning=false but inject ON - restarting injector before clip")
+        val msg = start(ctx, log)
+        log("Injector REVIVE result running=$running")
+        return running
+    }
+
+    /** Reconnect to the still-alive daemon, else full restart. */
+    private fun reconnect(reason: String): Boolean {
+        if (stopping) return false
+        TerminalLog.add("Injector reconnect: $reason")
+        try {
+            val cand = Socket()
+            cand.connect(InetSocketAddress("127.0.0.1", PORT), 1500)
+            cand.soTimeout = 3000
+            val line = cand.getInputStream().bufferedReader().readLine() ?: ""
+            if (line.startsWith("READY")) {
+                cand.soTimeout = 0
+                cand.keepAlive = true; cand.tcpNoDelay = true
+                try { socket?.close() } catch (_: Exception) {}
+                socket = cand
+                out = BufferedOutputStream(cand.getOutputStream(), 65536)
+                running = true
+                startLogTail(cand)
+                TerminalLog.add("Injector reconnect OK: $line")
+                return true
+            }
+            cand.close()
+        } catch (e: Exception) {
+            TerminalLog.add("Injector reconnect to daemon failed: ${e.message}")
+        }
+        val ctx = appCtx ?: return false
+        running = false
+        start(ctx) { TerminalLog.add(it) }
+        return running
+    }
+
+    private fun startLogTail(sock: Socket) {
+        Thread {
+            try {
+                sock.getInputStream().bufferedReader().forEachLine { line ->
+                    lastDaemonSeen = System.currentTimeMillis()
+                    if (line == "HB") return@forEachLine
+                    if (line.isNotBlank()) TerminalLog.add("daemon: $line")
+                }
+            } catch (e: Exception) {
+                if (!stopping) TerminalLog.add("daemon: status stream error ${e.javaClass.simpleName}: ${e.message}")
+            }
+            if (running && !stopping && socket === sock) {
+                TerminalLog.add("daemon: status stream closed - reconnecting")
+                reconnect("status stream closed")
+            }
+        }.apply { isDaemon = true; name = "xeno-vmic-logtail"; start() }
+    }
+
+    /** Terminal diagnostic: who is recording (preset/uid) right now. */
+    fun dumpAudioDiag(tag: String) {
+        Thread {
+            val out = su("dumpsys audio 2>/dev/null | grep -iE 'record|preset|source|uid|package|inject|loopback' | head -60").second
+            TerminalLog.add("DIAG $tag recording clients:")
+            out.lineSequence().filter { it.isNotBlank() }.take(40)
+                .forEach { TerminalLog.add("  diag: " + it.trim().take(160)) }
+            if (out.isBlank()) TerminalLog.add("  diag: (dumpsys audio empty/blocked)")
+        }.apply { isDaemon = true; start() }
+    }
+
     fun stop() {
+        stopping = true
         running = false
         clipQueue.clear(); clipChunk = null; clipActive = false
         try { out?.close() } catch (_: Exception) {}
@@ -256,11 +329,16 @@ object VirtualMicEngine {
                         peak = 0
                     }
                     try {
-                        out?.write(bytes); out?.flush()
+                        val o = out ?: throw java.io.IOException("no socket")
+                        o.write(bytes); o.flush()
                     } catch (e: Exception) {
                         lastError = "injector socket lost: ${e.message}"
-                        running = false
-                        break
+                        TerminalLog.add("Mixer PROBLEM: socket write failed (${e.message}) - reconnecting")
+                        if (!reconnect("mixer write failed")) {
+                            TerminalLog.add("MIC STATUS: NOT READY - reconnect failed, tap clip/INJECT to revive")
+                            running = false
+                            break
+                        }
                     }
                     if (rec == null) Thread.sleep(10)
                 }
@@ -295,7 +373,8 @@ object VirtualMicEngine {
 
     /** Decode a user clip to 48 kHz mono PCM and queue it into the mic mix. */
     fun playClip(path: String, volume: Float) {
-        TerminalLog.add("clip -> virtual mic: " + path.substringAfterLast('/') + " vol=$volume running=$running")
+        TerminalLog.add("clip -> virtual mic: " + path.substringAfterLast('/') + " vol=$volume running=$running gateOpen=" +
+            (XenoAccessibilityService.gameForeground))
         stopClip()
         clipVolume = volume.coerceIn(0f, 1.5f)
         clipActive = true
@@ -383,6 +462,7 @@ object VirtualMicEngine {
             }
         }
         if (pending.isNotEmpty()) clipQueue.add(pending)
+        TerminalLog.add("clip PCM queued chunks=" + clipQueue.size + " running=$running")
         try { codec.stop() } catch (_: Exception) {}
         codec.release(); extractor.release()
     }
@@ -427,6 +507,14 @@ object InjectorMain {
             dlog("INJECTOR track playing state=" + track.playState + " session=" + track.audioSessionId)
             val server = ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1"))
             dlog("INJECTOR_READY tracks=1 port=$port")
+            // Heartbeat so app can tell daemon alive vs dead.
+            Thread {
+                while (true) {
+                    Thread.sleep(2000)
+                    val o = clientOut
+                    if (o != null) try { synchronized(o) { o.write("HB\n".toByteArray()); o.flush() } } catch (_: Exception) {}
+                }
+            }.apply { isDaemon = true; start() }
             while (true) {
                 val client = server.accept()
                 clientOut = client.getOutputStream()
@@ -445,22 +533,24 @@ object InjectorMain {
                     val input = client.getInputStream()
                     val buf = ByteArray(19200)
                     var total = 0L
+                    var dropped = 0L
                     var lastReport = System.currentTimeMillis()
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
                         if (total == 0L) dlog("INJECTOR first PCM bytes=$n")
                         total += n
-                        var off = 0
-                        while (off < n) {
-                            val w = track.write(buf, off, n - off, AudioTrack.WRITE_BLOCKING)
-                            if (w <= 0) { dlog("INJECTOR track.write returned $w"); break }
-                            off += w
-                        }
+                        // v4.5: NON_BLOCKING. With no app recording yet the
+                        // injector buffer fills; BLOCKING stalled daemon
+                        // socket reads, app writes backed up and the feed
+                        // died before Free Fire ever captured. Drop stale
+                        // silence instead; fresh audio flows when FF records.
+                        val w = track.write(buf, 0, n, AudioTrack.WRITE_NON_BLOCKING)
+                        if (w < n) dropped += (n - w.coerceAtLeast(0))
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 5000) {
                             lastReport = now
-                            dlog("INJECTOR PCM total=$total underruns=" + track.underrunCount +
+                            dlog("INJECTOR PCM total=$total dropped=$dropped underruns=" + track.underrunCount +
                                 " playState=" + track.playState)
                         }
                     }

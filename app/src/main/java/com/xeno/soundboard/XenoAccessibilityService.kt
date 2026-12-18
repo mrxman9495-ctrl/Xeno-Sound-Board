@@ -19,6 +19,8 @@ import android.view.accessibility.AccessibilityEvent
 class XenoAccessibilityService : AccessibilityService() {
     private var panel: OverlayPanel? = null
     private var gameWasForeground = false
+    private val gateHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingClose: Runnable? = null
 
     companion object {
         @Volatile var instance: XenoAccessibilityService? = null
@@ -78,14 +80,24 @@ class XenoAccessibilityService : AccessibilityService() {
                 OverlayService.instance?.minimizePanel()
             }
         }
-        if (pkg != "com.android.systemui") {
-            if (gameFg != gameWasForeground) {
-                TerminalLog.add(if (gameFg)
-                    "Accessibility: Free Fire foreground - mic gate OPEN (voice + clips)"
-                else "Accessibility: game left foreground - mic gate CLOSED")
+        // v4.5 gate anti-flap: overlay/systemui/keyboard/own windows must
+        // not flip the gate; OPEN instantly on game, CLOSE only after
+        // 3s stable non-game foreground.
+        if (pkg == "com.android.systemui" || pkg == packageName ||
+            pkg.contains("inputmethod") || pkg.contains("keyboard")) return
+        if (gameFg) {
+            pendingClose?.let { gateHandler.removeCallbacks(it) }; pendingClose = null
+            if (!gameWasForeground) TerminalLog.add(
+                "Accessibility: Free Fire foreground - mic gate OPEN (voice + clips)")
+            gameWasForeground = true; gameForeground = true
+        } else if (gameWasForeground && pendingClose == null) {
+            val r = Runnable {
+                pendingClose = null
+                gameWasForeground = false; gameForeground = false
+                TerminalLog.add("Accessibility: game left foreground - mic gate CLOSED")
             }
-            gameWasForeground = gameFg
-            gameForeground = gameFg
+            pendingClose = r
+            gateHandler.postDelayed(r, 3000)
         }
     }
 
