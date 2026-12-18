@@ -14,7 +14,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.speech.tts.TextToSpeech
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -202,7 +201,7 @@ class MainActivity : Activity() {
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         texts.addView(label("XENO", 13f, neon, bold = true).apply { letterSpacing = 0.4f })
         texts.addView(label("SOUND PRO", 26f, Color.WHITE, bold = true))
-        texts.addView(label("Bangla viral funny library • Free Fire gaming panel", 12f, muted))
+        texts.addView(label("Custom sound library • Free Fire gaming panel", 12f, muted))
         header.addView(texts)
         header.alpha = 0f; header.translationY = dp(24).toFloat()
         header.animate().alpha(1f).translationY(0f).setDuration(450).start()
@@ -292,11 +291,12 @@ class MainActivity : Activity() {
         actions.addView(halfBtn("Record Voice", R.drawable.ic_mic, false) { toggleRecord() })
         actions.addView(halfBtn("Stop", R.drawable.ic_stop, false) { SoundEngine.stop(); refreshGrid() })
         contentBox.addView(actions)
+        contentBox.addView(actionButton("Folder Import — download করা সব clip একসাথে", R.drawable.ic_folder, true) { pickFolder() })
         contentBox.addView(actionButton("Sound Pack Import (zip) — expandable packs", R.drawable.ic_folder) { pickPack() })
 
         contentBox.addView(label(
             "Tap = play/stop • Star = favorite • Long press = rename/category/thumbnail/delete\n" +
-                "Preloaded clip গুলা original TTS/synthesized — copyrighted meme clip নিজে Import করে যোগ করো।",
+                "তোমার download করা clip Import/Folder/Pack দিয়ে যোগ করো — category বেছে নিলে ওই category-তেই যাবে।",
             12f, muted
         ))
 
@@ -315,7 +315,7 @@ class MainActivity : Activity() {
             val q = searchQuery.lowercase()
             list = list.filter {
                 it.name.lowercase().contains(q) || it.category.lowercase().contains(q) ||
-                    (it.kind == "tts" && it.path.lowercase().contains(q))
+                    it.path.lowercase().contains(q)
             }
         }
         return list
@@ -529,21 +529,15 @@ class MainActivity : Activity() {
             SoundEngine.stop(); refreshGrid()
         })
 
-        contentBox.addView(label("Bangla Voice (TTS)", 17f, neon, bold = true))
+        contentBox.addView(label("Custom Clips", 17f, neon, bold = true))
         contentBox.addView(label(
-            "Bangla TTS clip গুলা phone-এর নিজের Bangla voice দিয়ে বলে। " +
-                "Voice না থাকলে নিচের button দিয়ে Google TTS-এ Bangla voice download করো (একবার, তারপর offline)।",
+            "তোমার download করা clip নিজে যোগ করো: একসাথে অনেক file, পুরা folder, " +
+                "অথবা zip sound pack — সব category অনুযায়ী সাজানো যাবে, restart-এর পরেও থাকবে। " +
+                "Preset voice line রাখা হয় নাই, শুধু synthesized tone/laugh আছে।",
             13f, muted
         ))
-        contentBox.addView(actionButton("Bangla Voice install / check", R.drawable.ic_wave) {
-            try {
-                startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
-            } catch (_: Exception) {
-                try {
-                    startActivity(Intent("com.android.settings.TTS_SETTINGS"))
-                } catch (_: Exception) { toast("TTS Settings খোলা যায় নাই") }
-            }
-        })
+        contentBox.addView(actionButton("Folder Import করো (সব audio একসাথে)", R.drawable.ic_folder, true) { pickFolder() })
+        contentBox.addView(actionButton("Sound Pack Import (zip)", R.drawable.ic_folder) { pickPack() })
 
         contentBox.addView(label("Library", 17f, neon, bold = true))
         contentBox.addView(actionButton("নতুন Category বানাও", R.drawable.ic_folder) { createCategory() })
@@ -552,9 +546,9 @@ class MainActivity : Activity() {
         contentBox.addView(label("About", 17f, neon, bold = true))
         contentBox.addView(label(
             "XENO SOUND PRO v2.0 by XENO Technology\n" +
-                "Preloaded library: original Bangla TTS lines + synthesized sounds, offline। " +
-                "Copyrighted meme/movie clip bundle করা নাই — নিজের legal clip Import করে যোগ করো, " +
-                "restart-এর পরেও থাকবে।\n" +
+                "Custom clip library: নিজের download করা clip bulk import করো (file/folder/zip pack), " +
+                "category/search/favorite দিয়ে সাজাও, floating panel-এ বাজাও। " +
+                "শুধু synthesized tone/laugh preset আছে, কোনো voice line bundle করা নাই।\n" +
                 "Android 10+ • Debug-signed build",
             13f, muted
         ))
@@ -631,6 +625,75 @@ class MainActivity : Activity() {
             .show()
     }
 
+
+
+    private fun pickFolder() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 106)
+        } catch (_: Exception) {
+            toast("Folder বেছে নেওয়া যায় নাই")
+        }
+    }
+
+    /** Bulk import: every audio file inside the chosen folder (recursive). */
+    private fun importFolder(treeUri: Uri): Int {
+        var added = 0
+        val cat = if (selectedCategory in listOf(Categories.ALL, Categories.FAVORITES))
+            "My Clips" else selectedCategory
+        fun walk(docId: String) {
+            val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+                ),
+                null, null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val childId = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: continue
+                    val mime = c.getString(2) ?: ""
+                    if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+                        walk(childId)
+                    } else {
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext in listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")) {
+                            val fileUri = android.provider.DocumentsContract
+                                .buildDocumentUriUsingTree(treeUri, childId)
+                            try {
+                                val dest = File(
+                                    PadStore.soundsDir(this),
+                                    "pad_${System.currentTimeMillis()}_${(0..99999).random()}.$ext"
+                                )
+                                contentResolver.openInputStream(fileUri)?.use { input ->
+                                    dest.outputStream().use { input.copyTo(it) }
+                                }
+                                if (dest.length() > 0) {
+                                    pads.add(
+                                        Pad(
+                                            System.currentTimeMillis() + (0..99999).random(),
+                                            name.substringBeforeLast('.'),
+                                            "file", dest.absolutePath,
+                                            color = pads.size % PadStore.colors.size,
+                                            category = cat
+                                        )
+                                    )
+                                    added++
+                                } else dest.delete()
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            val rootId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            walk(rootId)
+        } catch (_: Exception) {}
+        return added
+    }
 
     private fun pickPack() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -770,6 +833,22 @@ class MainActivity : Activity() {
                     toast("Thumbnail দেওয়া যায় নাই")
                 }
                 pendingThumbPad = null
+            }
+            106 -> {
+                val uri = data.data ?: return
+                toast("Folder থেকে clip import হইতেছে…")
+                Thread {
+                    val added = importFolder(uri)
+                    runOnUiThread {
+                        if (added > 0) {
+                            PadStore.save(this, pads)
+                            toast("Folder import হইছে: $added টা clip")
+                            showTab("library")
+                        } else {
+                            toast("Folder-এ কোনো audio পাওয়া যায় নাই")
+                        }
+                    }
+                }.start()
             }
             105 -> {
                 val uri = data.data ?: return
