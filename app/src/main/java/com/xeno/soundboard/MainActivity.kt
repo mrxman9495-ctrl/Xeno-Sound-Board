@@ -53,6 +53,8 @@ class MainActivity : Activity() {
     private lateinit var navBox: LinearLayout
     private var gridBox: GridLayout? = null
     private var statusView: TextView? = null
+    private var terminalView: TextView? = null
+    private var terminalLog: String = ""
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
     private var tab = "home"
@@ -829,7 +831,7 @@ class MainActivity : Activity() {
             "Optimize performance. Inject mic audio. Play without limits.", 11f, muted).apply {
             setPadding(0, dp(3), 0, dp(8))
         })
-        heroLeft.addView(actionButton("\\u25B6  START GAMING MODE", primary = true) { startGaming() }.apply {
+        heroLeft.addView(actionButton("\\u25B6  START GAMING MODE", primary = true) { boostGaming() }.apply {
             textSize = 16f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply { setMargins(0, 0, 0, dp(4)) }
@@ -845,7 +847,7 @@ class MainActivity : Activity() {
             background = chamfer(neon, 16f)
             elevation = dp(10).toFloat()
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { startGaming(); launchFreeFire() }
+            setOnClickListener { boostGaming() }
         }
         val statusTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -1137,6 +1139,20 @@ class MainActivity : Activity() {
                 .setNegativeButton("Cancel", null).show()
         })
         tools.addView(patchRow)
+        tools.addView(portalTitle(this, "TERMINAL / LOG", 15f, neon).apply {
+            setPadding(0, dp(6), 0, dp(4))
+        })
+        terminalView = TextView(this).apply {
+            text = terminalLog.ifEmpty { "XENO terminal ready. Tap START GAMING MODE." }
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFF7CFFB2.toInt())
+            setBackgroundColor(0xFF050505.toInt())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(150))
+        }
+        tools.addView(terminalView)
         tools.addView(toggleRow("Auto-hide when typing", "auto_hide_typing", true))
         tools.addView(toggleRow("Pin floating panel", "pin_panel", false))
         tools.addView(toggleRow("Stop all sounds on game exit", "stop_on_exit", true))
@@ -1802,6 +1818,44 @@ class MainActivity : Activity() {
                 Uri.parse("package:$packageName")
             ))
         } catch (_: Exception) {}
+    }
+
+    private fun appendLog(line: String) {
+        terminalLog = (terminalLog + "\n> " + line).takeLast(6000)
+        runOnUiThread { terminalView?.text = terminalLog }
+    }
+
+    // START GAMING MODE boost: permissions -> root -> virtual mic inject ->
+    // floating panel (over game only) -> launch Free Fire. Safe routes only:
+    // open-source AudioPolicy injector, no driver loader, no game hook.
+    private fun boostGaming() {
+        if (!Settings.canDrawOverlays(this)) {
+            appendLog("Overlay permission missing - opening settings")
+            requestOverlay(); return
+        }
+        appendLog("BOOST start")
+        appendLog("Overlay: GRANTED")
+        appendLog("Accessibility: " + if (accessibilityEnabled()) "GRANTED" else "not enabled (panel still works via overlay)")
+        appendLog("Microphone: " + if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED) "GRANTED" else "missing - tap Microphone row")
+        Thread {
+            val st = RootManager.checkRoot(this)
+            appendLog("Root: " + if (st.uid0) "OK (uid=0)" else "not granted")
+            if (st.uid0 && !RootManager.injectEnabled(this)) {
+                appendLog("Virtual mic inject: starting open-source injector route...")
+                appendLog(RootManager.inject(this, true).lineSequence().firstOrNull() ?: "inject done")
+            } else if (RootManager.injectEnabled(this)) {
+                appendLog("Virtual mic inject: already ON")
+            } else {
+                appendLog("Virtual mic: root needed once, panel will still open")
+            }
+            runOnUiThread {
+                startGaming()
+                appendLog("Floating panel ON (over game)")
+                appendLog("Launching Free Fire...")
+                launchFreeFire()
+            }
+        }.start()
     }
 
     private fun startGaming() {
