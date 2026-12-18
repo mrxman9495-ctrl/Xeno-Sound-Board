@@ -5,8 +5,8 @@ Black obsidian + graphite theme, neon-blue RGB accents, glassmorphism cards,
 vector icons (no emoji navigation), smooth press animations.
 
 ## Library (ready on install, offline)
-- 68 preloaded pads, no empty placeholders:
-  - Original Bangla TTS lines written for XENO (38 lines) spoken by the
+- 162 preloaded pads, no empty placeholders:
+  - Original Bangla TTS lines written for XENO (132 lines, varied pitch/speed per line) spoken by the
     phone's own Bangla TTS engine: Dipjol-style viral meme, Bangla movie
     funny dialogues, comedy, Facebook memes, natok dialogues, troll,
     reactions, laughing, catchphrases, gaming reactions.
@@ -23,7 +23,7 @@ vector icons (no emoji navigation), smooth press animations.
   one-tap play/stop, rename, custom thumbnails.
 - No copyrighted meme/movie recordings are bundled. Import your own legal
   clips: MP3/WAV/OGG/M4A, multi-select, unlimited within storage, persistent
-  after restart, shown in the floating panel. Record voice in-app too.
+  after restart, shown in the floating panel. Record voice in-app too. Expandable sound packs: import a zip of audio files and it becomes a new category.
 - Bangla TTS needs the phone's Bangla voice data (Google TTS); install once
   from Settings tab, then it works offline.
 

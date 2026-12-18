@@ -31,6 +31,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.util.zip.ZipInputStream
 
 class MainActivity : Activity() {
 
@@ -291,6 +292,7 @@ class MainActivity : Activity() {
         actions.addView(halfBtn("Record Voice", R.drawable.ic_mic, false) { toggleRecord() })
         actions.addView(halfBtn("Stop", R.drawable.ic_stop, false) { SoundEngine.stop(); refreshGrid() })
         contentBox.addView(actions)
+        contentBox.addView(actionButton("Sound Pack Import (zip) — expandable packs", R.drawable.ic_folder) { pickPack() })
 
         contentBox.addView(label(
             "Tap = play/stop • Star = favorite • Long press = rename/category/thumbnail/delete\n" +
@@ -629,6 +631,66 @@ class MainActivity : Activity() {
             .show()
     }
 
+
+    private fun pickPack() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+        }
+        try {
+            startActivityForResult(intent, 105)
+        } catch (_: Exception) {
+            toast("Zip file বেছে নেওয়া যায় নাই")
+        }
+    }
+
+    /** Expandable sound pack: a zip of audio files becomes a new category. */
+    private fun importPack(uri: Uri): Int {
+        var added = 0
+        val packName = (queryName(uri) ?: "Sound Pack").substringBeforeLast('.')
+            .ifBlank { "Sound Pack" }
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                ZipInputStream(input).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val entryName = entry.name.substringAfterLast('/')
+                        val ext = entryName.substringAfterLast('.', "").lowercase()
+                        if (!entry.isDirectory &&
+                            ext in listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")
+                        ) {
+                            val dest = File(
+                                PadStore.soundsDir(this),
+                                "pack_${System.currentTimeMillis()}_${(0..99999).random()}.$ext"
+                            )
+                            dest.outputStream().use { out -> zip.copyTo(out) }
+                            if (dest.length() > 0) {
+                                pads.add(
+                                    Pad(
+                                        System.currentTimeMillis() + (0..99999).random(),
+                                        entryName.substringBeforeLast('.'),
+                                        "file", dest.absolutePath,
+                                        color = pads.size % PadStore.colors.size,
+                                        category = packName
+                                    )
+                                )
+                                added++
+                            } else {
+                                dest.delete()
+                            }
+                        }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // partial pack import keeps what succeeded
+        }
+        if (added > 0) PadStore.addCustomCategory(this, packName)
+        return added
+    }
+
     private fun pickAudio() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -708,6 +770,21 @@ class MainActivity : Activity() {
                     toast("Thumbnail দেওয়া যায় নাই")
                 }
                 pendingThumbPad = null
+            }
+            105 -> {
+                val uri = data.data ?: return
+                Thread {
+                    val added = importPack(uri)
+                    runOnUiThread {
+                        if (added > 0) {
+                            PadStore.save(this, pads)
+                            toast("Pack import হইছে: $added টা clip")
+                            showTab("library")
+                        } else {
+                            toast("Pack-এ কোনো audio পাওয়া যায় নাই")
+                        }
+                    }
+                }.start()
             }
             104 -> {
                 val uri = data.data ?: return

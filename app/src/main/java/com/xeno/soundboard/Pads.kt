@@ -24,7 +24,8 @@ data class Pad(
     var color: Int = 0,
     var category: String = "My Clips",
     var favorite: Boolean = false,
-    var thumb: String = ""
+    var thumb: String = "",
+    var rate: Int = 102
 )
 
 object Categories {
@@ -52,7 +53,7 @@ object PadStore {
         0xFF7C5CFF.toInt(), 0xFF00A8FF.toInt(), 0xFF38BDF8.toInt()
     )
 
-    private fun defaults(): MutableList<Pad> = mutableListOf(
+    private fun defaults(): MutableList<Pad> = (mutableListOf(
         Pad(101, "কিরে!", "raw", "voice_ki_re", color = 0, category = "Bangla Funny Clips"),
         Pad(102, "ধরা পড়লা!", "raw", "voice_dhora", color = 1, category = "Bangla Funny Clips"),
         Pad(103, "বাঁচাও!", "raw", "voice_bachao", color = 2, category = "Bangla Funny Clips"),
@@ -134,7 +135,7 @@ object PadStore {
         Pad(1902, "কভার দাও", "tts", "কভার দাও, কভার দাও, তাড়াতাড়ি!", freq = 120, color = 0, category = "Gaming Reactions"),
         Pad(1903, "শত্রু আসতেছে", "tts", "শত্রু আসতেছে, সবাই সাবধান!", freq = 110, color = 1, category = "Gaming Reactions"),
         Pad(1904, "লুট করো তারপর ফাইট", "tts", "আগে লুট করো, তারপর ফাইট!", freq = 115, color = 2, category = "Gaming Reactions")
-    )
+    ) + extraTtsPads()).toMutableList()
 
     fun load(ctx: Context): MutableList<Pad> {
         val prefs = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -142,7 +143,7 @@ object PadStore {
         if (raw.isNullOrEmpty()) {
             val d = defaults()
             save(ctx, d)
-            prefs.edit().putBoolean("seeded_v3", true).apply()
+            prefs.edit().putBoolean("seeded_v4", true).apply()
             return d
         }
         val out = mutableListOf<Pad>()
@@ -160,14 +161,15 @@ object PadStore {
                         o.optInt("color", 0),
                         o.optString("category", "My Clips"),
                         o.optBoolean("favorite", false),
-                        o.optString("thumb", "")
+                        o.optString("thumb", ""),
+                        o.optInt("rate", 102)
                     )
                 )
             }
         } catch (_: Exception) {
             val d = defaults(); save(ctx, d); return d
         }
-        if (!prefs.getBoolean("seeded_v3", false)) {
+        if (!prefs.getBoolean("seeded_v4", false)) {
             val ids = out.map { it.id }.toSet()
             for (d in defaults()) if (d.id !in ids) out.add(d)
             for (p in out) {
@@ -175,7 +177,7 @@ object PadStore {
                 val cleaned = p.name.replace(Regex("^[^\\p{L}\\p{N}]+"), "").trim()
                 if (cleaned.isNotBlank()) p.name = cleaned
             }
-            prefs.edit().putBoolean("seeded_v3", true).apply()
+            prefs.edit().putBoolean("seeded_v4", true).apply()
             save(ctx, out)
         }
         return out
@@ -189,7 +191,7 @@ object PadStore {
                     .put("id", p.id).put("name", p.name).put("kind", p.kind)
                     .put("path", p.path).put("freq", p.freq).put("color", p.color)
                     .put("category", p.category).put("favorite", p.favorite)
-                    .put("thumb", p.thumb)
+                    .put("thumb", p.thumb).put("rate", p.rate)
             )
         }
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
@@ -330,7 +332,7 @@ object SoundEngine {
                 playTone(660, volume)
             } else {
                 engine.setPitch((pad.freq.coerceIn(50, 180)) / 100f)
-                engine.setSpeechRate(1.02f)
+                engine.setSpeechRate((pad.rate.coerceIn(70, 140)) / 100f)
                 val params = Bundle().apply {
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume)
                 }
