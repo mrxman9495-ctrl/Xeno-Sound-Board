@@ -44,6 +44,11 @@ object RootManager {
     fun setInjectEnabled(ctx: Context, v: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("inject_enabled", v).apply()
     }
+    fun experimentalRouteOn(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("exp_route_on", false)
+    private fun setExperimentalRouteOn(ctx: Context, v: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("exp_route_on", v).apply()
+    }
     fun lastCompatible(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("compatible", false)
     private fun setCompatible(ctx: Context, v: Boolean) {
@@ -171,6 +176,13 @@ object RootManager {
             } else {
                 append("NOT COMPATIBLE for headphone virtual-mic injection on this device yet.\nMissing requirements:\n")
                 for (m in missing) append("- $m\n")
+                if (remoteSubmix) append("\nAlternative route found: remote_submix HAL loopback is present. " +
+                    "tinymix is NOT needed for this route (it is a HAL device, not a codec mixer). " +
+                    "Virtual Mic Inject can try an experimental, reversible audio-policy route: " +
+                    "bind-mount an edited policy (backup saved, no reboot, no flash) that points " +
+                    "the primary input route at remote_submix, restart audioserver only, and play " +
+                    "clips to the remote_submix output. Rollback unmounts and restores your real mic. " +
+                    "This is best-effort: only a real voice-chat test proves teammates hear it.\n")
                 append("\nNo patch ZIP will be generated or flashed, because it could not " +
                     "work without the missing kernel/HAL support and flashing an unverified " +
                     "patch is unsafe.\nWarning: temporary (per-boot) root is lost on " +
@@ -190,6 +202,10 @@ object RootManager {
             return "Virtual Mic Inject unavailable: root permission not granted yet.\n\n" + s.detail
         }
         if (!s.compatible) {
+            // Alternative route without snd-aloop: remote_submix HAL loopback.
+            if (s.remoteSubmix) {
+                return if (enable) experimentalApply(ctx, s) else experimentalRollback(ctx)
+            }
             setInjectEnabled(ctx, false)
             return "Virtual Mic Inject could NOT be enabled on this device.\n\n" + s.detail
         }
@@ -256,9 +272,99 @@ object RootManager {
     }
 
     fun rollback(ctx: Context): String {
+        val exp = if (experimentalRouteOn(ctx)) experimentalRollback(ctx) + "\n" else ""
         val out = su("rm -rf /data/adb/modules/xeno_virtual_mic; echo rolled-back").second
         setInjectEnabled(ctx, false)
-        return "Rollback done: XENO Virtual Mic module removed, inject OFF. " +
+        return exp + "Rollback done: XENO Virtual Mic module removed, inject OFF. " +
             "Original audio policy files were never overwritten.\n" + out.trim()
+    }
+
+    // ---------- Experimental remote_submix route (no snd-aloop, no reboot) ----------
+    private val policyCandidates = listOf(
+        "/vendor/etc/audio_policy_configuration.xml",
+        "/odm/etc/audio_policy_configuration.xml",
+        "/system/etc/audio_policy_configuration.xml",
+        "/vendor/etc/audio/audio_policy_configuration.xml"
+    )
+
+    private fun findPolicyFile(): String? {
+        val out = su("for f in ${policyCandidates.joinToString(" ")}; do [ -f \$f ] && echo \$f; done").second
+        return out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("/") }
+    }
+
+    /**
+     * Best-effort, reversible: back up the audio policy, edit input routes so
+     * the primary input sink is fed only by the remote_submix input device,
+     * bind-mount it over the original (no flash, no reboot), restart
+     * audioserver only. Clips then play to the remote_submix OUTPUT device
+     * (SoundEngine preferred device), which the r_submix HAL loops to its
+     * input. Refuses unless the expected AOSP-style structure is found.
+     * Real voice is NOT mixed in while this is on; Rollback restores the mic.
+     */
+    fun experimentalApply(ctx: Context, status: RootStatus): String {
+        val policy = findPolicyFile()
+            ?: return "Experimental route refused: no audio_policy_configuration.xml found.\n\n" + status.detail
+        val dir = File(ctx.filesDir, "patch").apply { mkdirs() }
+        val backup = File(dir, "audio_policy_backup.xml")
+        val edited = File(dir, "audio_policy_xeno.xml")
+        val cat = su("cat $policy")
+        if (cat.first != 0 || !cat.second.contains("remote_submix", true))
+            return "Experimental route refused: could not read $policy or it has no remote_submix device.\n\n" + status.detail
+        backup.writeText(cat.second)
+        // Tag name of the IN remote_submix devicePort (attribute order varies).
+        val tag = Regex("""<devicePort[^>]*AUDIO_DEVICE_IN_REMOTE_SUBMIX[^>]*>""")
+            .find(cat.second)?.value
+            ?.let { Regex("""tagName="([^"]+)"""").find(it)?.groupValues?.get(1) }
+            ?: "remote_submix"
+        var routesEdited = 0
+        val newXml = Regex("""<route\b[^>]*>""").replace(cat.second) { m ->
+            val r = m.value
+            val sink = Regex("""sink="([^"]+)"""").find(r)?.groupValues?.get(1) ?: ""
+            val sources = Regex("""sources="([^"]+)"""").find(r)?.groupValues?.get(1) ?: ""
+            if (sink.contains("input", true) &&
+                (sources.contains("Mic", true) || sources.contains("Headset", true)) &&
+                !sources.contains(tag, true)) {
+                routesEdited++
+                r.replace("""sources="$sources"""", """sources="$tag"""")
+            } else r
+        }
+        if (routesEdited == 0)
+            return "Experimental route refused: no primary-input route with a mic/headset source was found in $policy, so nothing was changed. Backup saved.\n\n" + status.detail
+        edited.writeText(newXml)
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("exp_policy_path", policy).apply()
+        val out = su(
+            "cp ${edited.absolutePath} /data/local/tmp/audio_policy_xeno.xml && " +
+            "chmod 644 /data/local/tmp/audio_policy_xeno.xml; " +
+            "chcon --reference=$policy /data/local/tmp/audio_policy_xeno.xml 2>/dev/null; " +
+            "mount --bind /data/local/tmp/audio_policy_xeno.xml $policy && echo MOUNTED; " +
+            "killall audioserver 2>/dev/null; sleep 3; " +
+            "dumpsys media.audio_policy 2>/dev/null | grep -i -m5 remote_submix; echo DONE"
+        ).second
+        val mounted = out.contains("MOUNTED")
+        setExperimentalRouteOn(ctx, mounted)
+        setInjectEnabled(ctx, mounted)
+        return if (mounted)
+            "Experimental Virtual Mic route: ON (best effort).\n" +
+            "Edited $routesEdited input route(s) in $policy to use '$tag' only, " +
+            "bind-mounted it (backup saved in app storage, no reboot/flash) and " +
+            "restarted audioserver. Clips now play to the remote_submix output.\n" +
+            "Your real microphone voice is NOT mixed in while this is on. " +
+            "Test in a real Free Fire voice chat; if teammates do not hear the clip, " +
+            "tap Rollback to restore your mic instantly.\n" + out.trim()
+        else
+            "Experimental route FAILED to mount, nothing was flashed. Tap Rollback to be safe.\n" + out.trim()
+    }
+
+    fun experimentalRollback(ctx: Context): String {
+        val policy = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("exp_policy_path", null) ?: findPolicyFile()
+        val out = if (policy != null) su(
+            "umount $policy 2>/dev/null; killall audioserver 2>/dev/null; sleep 3; echo RESTORED"
+        ).second else "no policy path recorded"
+        setExperimentalRouteOn(ctx, false)
+        setInjectEnabled(ctx, false)
+        return "Experimental route OFF: policy unmounted, audioserver restarted, " +
+            "your real microphone is restored.\n" + out.trim()
     }
 }

@@ -2,6 +2,8 @@ package com.xeno.soundboard
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaPlayer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -175,6 +177,8 @@ object SoundEngine {
     var currentPadId: Long = -1L
         private set
     var onStatusChanged: (() -> Unit)? = null
+    var lastRoutedDevice: String = "unknown"
+        private set
 
     private fun notifyStatus() {
         try { onStatusChanged?.invoke() } catch (_: Exception) {}
@@ -206,12 +210,32 @@ object SoundEngine {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
+            // Virtual mic route: play into remote_submix output so the HAL
+            // loops it to the remote_submix input the policy now selects.
+            if (RootManager.injectEnabled(ctx)) {
+                try {
+                    val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val sub = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX }
+                    if (sub != null) mp.setPreferredDevice(sub)
+                } catch (_: Exception) {}
+            }
             mp.setDataSource(pad.path)
             mp.setVolume(volume, volume)
             mp.setOnCompletionListener { stop() }
             mp.setOnErrorListener { _, _, _ -> stop(); true }
             mp.prepare()
             mp.start()
+            lastRoutedDevice = try {
+                val d = mp.routedDevice
+                if (d == null) "unknown" else when (d.type) {
+                    AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> "remote_submix (virtual mic path)"
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired headset"
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bluetooth"
+                    else -> "type_${d.type} (${d.productName})"
+                }
+            } catch (_: Exception) { "unknown" }
             player = mp
         } catch (_: Exception) {
             stop()

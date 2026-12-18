@@ -1,4 +1,4 @@
-# XENO SOUND PRO v3.0
+# XENO SOUND PRO v3.1
 
 Premium gaming soundboard for Free Fire / Free Fire MAX by XENO Technology.
 English-only UI, black obsidian theme, neon blue + purple glass cards,
@@ -36,4 +36,14 @@ user logo, Home / Favorites / Gaming / Library / Settings.
 
 ## Build
 Kotlin, Android 10+ (minSdk 29), SDK 34, package com.xeno.soundboard,
-version 3.0 (code 5). GitHub Actions builds debug APK artifact.
+version 3.1 (code 6). GitHub Actions builds debug APK artifact.
+
+## v3.1 experimental remote_submix route (no snd-aloop)
+- When snd-aloop/tinymix are missing but remote_submix HAL loopback is
+  present, Inject tries a reversible audio-policy route: backup, edit
+  primary-input routes to the remote_submix input only, bind-mount (no
+  reboot/flash), restart audioserver, play clips to remote_submix output.
+  Rollback unmounts and restores the real mic. Real voice is not mixed in
+  while ON. Best effort only; a real voice-chat test is the proof.
+- tinymix is not bundled: not needed for the HAL route, and an unverified
+  binary would be unsafe. Gaming UI tightened to the reference layout.

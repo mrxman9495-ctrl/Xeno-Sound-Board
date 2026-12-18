@@ -600,6 +600,7 @@ class MainActivity : Activity() {
 
     private fun buildGaming() {
         contentBox.addView(label("FREE FIRE GAMING MODE", 22f, Color.WHITE, bold = true))
+        contentBox.addView(label("Premium Gaming Soundboard - Play, Laugh, Dominate", 12f, muted))
         val installed = GameDetect.installedGames(this)
         val usage = GameDetect.hasUsageAccess(this)
         val overlayOk = Settings.canDrawOverlays(this)
@@ -618,8 +619,7 @@ class MainActivity : Activity() {
             16f, green, bold = true
         ))
         status.addView(label(
-            "Free Fire: ${if (installed.contains("com.dts.freefireth")) "Installed" else "Not installed"}\n" +
-                "Free Fire MAX: ${if (ffMax) "Installed" else "Not installed"}",
+            "Detects Free Fire (Installed & Active)\nFree Fire MAX (Installed & Active)   ◎",
             13f, muted
         ))
         status.addView(actionButton("Launch Free Fire & Overlay", R.drawable.ic_game, primary = true) {
@@ -664,11 +664,12 @@ class MainActivity : Activity() {
         })
         contentBox.addView(panelCard)
 
-        contentBox.addView(statusRow(
+        val permCard = cardBox(blue)
+        permCard.addView(statusRow(
             "Display Over Other Apps (Overlay)",
             if (overlayOk) "GRANTED" else "NOT GRANTED", overlayOk
         ) { requestOverlay() })
-        contentBox.addView(statusRow(
+        permCard.addView(statusRow(
             "Usage Access (auto game detect)",
             if (usage) "GRANTED" else "NOT GRANTED", usage
         ) {
@@ -677,14 +678,20 @@ class MainActivity : Activity() {
                 toast("Find XENO SOUND PRO and turn Usage Access ON")
             } catch (_: Exception) { toast("Could not open Settings") }
         })
-        contentBox.addView(statusRow(
-            "Accessibility Service (panel + detect)",
+        permCard.addView(statusRow(
+            "Accessibility Service (Virtual Mic panel)",
             if (XenoAccessibilityService.instance != null) "GRANTED" else "TAP TO OPEN",
             XenoAccessibilityService.instance != null
         ) {
             try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             catch (_: Exception) { toast("Could not open Settings") }
         })
+        permCard.addView(statusRow(
+            "Root Audio Injection Mode",
+            if (RootManager.rootGranted(this)) "GRANTED" else "OPTIONAL / NOT REQUIRED",
+            RootManager.rootGranted(this)
+        ) { runRootCheck() })
+        contentBox.addView(permCard)
         contentBox.addView(label(
             "Accessibility is only for the panel and game detection - no auto-click, macro or cheat.",
             12f, muted
@@ -732,11 +739,27 @@ class MainActivity : Activity() {
                 toast("Turn Root Mode ON first and allow Superuser once")
                 return@actionButton
             }
-            statusView?.text = "Working..."
-            Thread {
-                val msg = RootManager.inject(this, !RootManager.injectEnabled(this))
-                runOnUiThread { statusView?.text = msg; showTab("gaming") }
-            }.start()
+            val turningOn = !RootManager.injectEnabled(this)
+            fun doInject() {
+                statusView?.text = "Working..."
+                Thread {
+                    val msg = RootManager.inject(this, turningOn)
+                    runOnUiThread { statusView?.text = msg; showTab("gaming") }
+                }.start()
+            }
+            if (turningOn && !RootManager.lastCompatible(this)) {
+                AlertDialog.Builder(this)
+                    .setTitle("Try experimental virtual mic route?")
+                    .setMessage(
+                        "snd-aloop is missing, so Inject will try the remote_submix " +
+                        "audio-policy route: backup saved, bind-mount only (no reboot, " +
+                        "no flash), audioserver restarts for a few seconds. Your real " +
+                        "mic voice will not be mixed in while ON. Rollback restores it. " +
+                        "Close Free Fire first. Only a real voice-chat test proves it works."
+                    )
+                    .setPositiveButton("Try Inject") { _, _ -> doInject() }
+                    .setNegativeButton("Cancel", null).show()
+            } else doInject()
         })
         mic.addView(actionButton("Check Device / Compatibility", R.drawable.ic_shield) { runRootCheck() })
         mic.addView(actionButton("Test Audio Injection", R.drawable.ic_mic) { testInjection() })
@@ -750,8 +773,7 @@ class MainActivity : Activity() {
             }
         patchRow.addView(patchBtn("Export Patch ZIP") { exportPatch() })
         patchRow.addView(patchBtn("Apply Patch") { confirmApply() })
-        contentBox.addView(mic)
-        contentBox.addView(patchRow)
+        mic.addView(patchRow)
         val patchRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         patchRow2.addView(patchBtn("Verify Installation") {
             statusView?.text = "Verifying..."
@@ -772,7 +794,8 @@ class MainActivity : Activity() {
                 }
                 .setNegativeButton("Cancel", null).show()
         })
-        contentBox.addView(patchRow2)
+        mic.addView(patchRow2)
+        contentBox.addView(mic)
 
         statusView = label(
             "Headphone note: with a headphone, speaker sound does not reach the mic, " +
@@ -869,10 +892,11 @@ class MainActivity : Activity() {
             toast("Import a clip first, then test")
             return
         }
-        statusView?.text = "Playing test clip: ${first.name}\n" +
-            "If Virtual Mic Inject is ON and compatible, ask a teammate in voice chat " +
-            "whether they heard it. This app cannot confirm that by itself."
         SoundEngine.play(this, first, playVolume())
+        statusView?.text = "Playing test clip: ${first.name}\n" +
+            "Routed output device: ${SoundEngine.lastRoutedDevice}\n" +
+            "If Inject is ON this should say remote_submix. Then ask a teammate " +
+            "in voice chat whether they heard it - only that test proves it."
     }
 
     private fun launchFreeFire() {
