@@ -1168,6 +1168,70 @@ class MainActivity : Activity() {
             post { fullScroll(ScrollView.FOCUS_DOWN) }
         }
         tools.addView(terminalScroll)
+        // Real terminal (v4.4): type a command, RUN it, live output above.
+        val termPrefs = getSharedPreferences("xeno_terminal", MODE_PRIVATE)
+        val termHistory = (termPrefs.getString("history", "") ?: "")
+            .split("\n").filter { it.isNotBlank() }.toMutableList()
+        var histIndex = termHistory.size
+        val cmdInput = EditText(this).apply {
+            hint = "Type command, e.g. id  or  su -c 'cat /data/local/tmp/xeno_vmic.log'"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(0xFF7CFFB2.toInt())
+            setHintTextColor(0xFF5A7A66.toInt())
+            setBackgroundColor(0xFF0A0A0A.toInt())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            setSingleLine(false)
+        }
+        fun runTerminalCommand() {
+            val cmd = cmdInput.text.toString().trim()
+            if (cmd.isEmpty()) return
+            termHistory.add(cmd)
+            while (termHistory.size > 50) termHistory.removeAt(0)
+            histIndex = termHistory.size
+            termPrefs.edit().putString("history", termHistory.joinToString("\n")).apply()
+            cmdInput.setText("")
+            TerminalLog.add("$ " + cmd)
+            if (cmd.startsWith("su") || cmd.contains(" su ")) {
+                TerminalLog.add("WARNING: root command - runs with full root power on your phone")
+            }
+            Thread {
+                try {
+                    val proc = ProcessBuilder("sh", "-c", cmd)
+                        .redirectErrorStream(true).start()
+                    val reader = proc.inputStream.bufferedReader()
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        TerminalLog.add(line ?: "")
+                    }
+                    val code = proc.waitFor()
+                    TerminalLog.add("[exit " + code + "]")
+                } catch (e: Exception) {
+                    TerminalLog.add("ERROR: " + (e.message ?: e.toString()))
+                }
+            }.start()
+        }
+        val cmdRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        cmdRow.addView(cmdInput)
+        cmdRow.addView(actionButton("RUN", primary = true) { runTerminalCommand() }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(48))
+                .apply { setMargins(dp(4), 0, 0, 0) }
+        })
+        cmdRow.addView(actionButton("HIST") {
+            if (termHistory.isNotEmpty()) {
+                histIndex = if (histIndex > 0) histIndex - 1 else termHistory.size - 1
+                cmdInput.setText(termHistory[histIndex])
+                cmdInput.setSelection(cmdInput.text.length)
+            } else toast("No command history yet")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(48))
+                .apply { setMargins(dp(4), 0, 0, 0) }
+        })
+        tools.addView(cmdRow)
+        tools.addView(portalLabel(this,
+            "Real terminal: commands run on your phone. su = root, be careful.",
+            11f, muted))
         tools.addView(toggleRow("Auto-hide when typing", "auto_hide_typing", true))
         tools.addView(toggleRow("Pin floating panel", "pin_panel", false))
         tools.addView(toggleRow("Stop all sounds on game exit", "stop_on_exit", true))
