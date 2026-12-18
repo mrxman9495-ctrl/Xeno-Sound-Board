@@ -461,8 +461,17 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        frame.addView(label("XENO SOUND PRO", 30f, neon, bold = true).apply {
+        frame.addView(label("XENO SOUND PRO", 18f, neon, bold = true).apply {
             letterSpacing = 0.06f
+        })
+        frame.addView(label("WELCOME TO", 11f, muted, bold = true).apply {
+            gravity = Gravity.CENTER; letterSpacing = 0.3f
+        })
+        frame.addView(label("Your Sound Library", 28f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+        })
+        frame.addView(label("Import your own sounds and play them in any game.", 12f, muted).apply {
+            gravity = Gravity.CENTER
         })
         frame.addView(actionButton("+ Import", R.drawable.ic_plus, primary = true) { pickAudio() })
         gridBox = GridLayout(this).apply { columnCount = 3 }
@@ -470,7 +479,7 @@ class MainActivity : Activity() {
         contentBox.addView(frame)
         refreshGrid()
         if (pads.isEmpty()) frame.addView(label(
-            "No voice packs yet. Tap + Import to add your clips.", 13f, muted))
+            "No sounds yet - your imported sounds will appear here.", 13f, muted))
     }
 
     private fun wideCard(pad: Pad): View {
@@ -901,13 +910,13 @@ class MainActivity : Activity() {
             }
             if (turningOn && !RootManager.lastCompatible(this)) {
                 AlertDialog.Builder(this)
-                    .setTitle("Try experimental mic route?")
+                    .setTitle("Turn on virtual mic?")
                     .setMessage(
-                        "snd-aloop is missing, so Inject will try the remote_submix " +
-                        "audio-policy route: backup saved, bind-mount only (no reboot, " +
-                        "no flash), audioserver restarts for a few seconds. Your real " +
-                        "mic voice will not be mixed in while ON. Rollback restores it. " +
-                        "Close Free Fire first. Only a real voice-chat test proves it works."
+                        "Inject uses the open-source AudioPolicy injector route " +
+                        "(Android 13+, no snd-aloop, no reboot, no flash). Your real " +
+                        "voice and clips mix into the mic feed. Turn Inject OFF to " +
+                        "restore the normal mic. Only a real voice-chat test proves " +
+                        "teammates hear it."
                     )
                     .setPositiveButton("Try Inject") { _, _ -> doInject() }
                     .setNegativeButton("Cancel", null).show()

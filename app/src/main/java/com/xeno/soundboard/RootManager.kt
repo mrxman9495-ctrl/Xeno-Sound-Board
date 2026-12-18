@@ -98,7 +98,6 @@ object RootManager {
             }
             for (d in am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
                 if (d.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX) remoteSubmixOutput = true
-                names.add("output_${d.type} (${d.productName})")
             }
             Triple(remoteSubmix, remoteSubmixOutput, names.joinToString(", "))
         } catch (e: Exception) { Triple(false, false, "audio device scan failed: ${e.message}") }
@@ -113,7 +112,7 @@ object RootManager {
         val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
         val (remoteSubmix, remoteSubmixOutput, deviceList) = audioDeviceReport(ctx)
         val head = "Device: $device\n$android - CPU: $arch\nKernel: $kernel\n" +
-            "Root manager: $manager\nAudio devices: $deviceList\n\n"
+            "Root manager: $manager\nMic input devices: $deviceList\n\n"
 
         fun status(uid0: Boolean, tinymix: Boolean, hint: Boolean, alsa: Boolean,
                    module: Boolean, missing: List<String>, detail: String): RootStatus {
@@ -178,7 +177,9 @@ object RootManager {
             append("remote_submix input: ${if (remoteSubmix) "present" else "missing"}\n")
             append("remote_submix output: ${if (remoteSubmixOutput) "present" else "missing"}\n")
             append("tinymix: ${if (tinymix) "present (bundled native arm64)" else "MISSING"}\n")
-            append("XENO Virtual Mic module: ${if (moduleInstalled) "installed" else "not installed"}\n\n")
+            append("XENO Virtual Mic module: ${if (moduleInstalled) "installed" else "not installed"}\n")
+            append("Open-source injector route (Android 13+, no snd-aloop): " +
+                if (Build.VERSION.SDK_INT >= 33) "available - Inject uses it first\n\n" else "needs Android 13+\n\n")
             if (compatible) {
                 append("COMPATIBLE: this device has the pieces a virtual mic needs. " +
                     "Use Export Patch ZIP / Apply Patch, then Verify. Even then, only a " +
@@ -211,10 +212,24 @@ object RootManager {
             setInjectEnabled(ctx, false)
             return "Virtual Mic Inject unavailable: root permission not granted yet.\n\n" + s.detail
         }
+        if (!enable) {
+            VirtualMicEngine.stop()
+            if (experimentalRouteOn(ctx)) return experimentalRollback(ctx)
+            setInjectEnabled(ctx, false)
+            return "Virtual Mic Inject: OFF. Injector stopped, real mic restored."
+        }
+        // v3.6 primary route (all Android 13+ phones, no snd-aloop):
+        // open-source AudioPolicy injector (VirtuMic technique, MIT).
+        val injectorMsg = VirtualMicEngine.start(ctx)
+        if (VirtualMicEngine.running) {
+            setInjectEnabled(ctx, true)
+            return injectorMsg
+        }
         if (!s.compatible) {
-            // Alternative route without snd-aloop: remote_submix HAL loopback.
+            // Fallback route without snd-aloop: remote_submix HAL loopback.
             if (s.remoteSubmix && s.remoteSubmixOutput) {
-                return if (enable) experimentalApply(ctx, s) else experimentalRollback(ctx)
+                return "Injector route failed, trying fallback.\n" + injectorMsg +
+                    "\n\n" + experimentalApply(ctx, s)
             }
             setInjectEnabled(ctx, false)
             return "Virtual Mic Inject could NOT be enabled on this device.\n\n" + s.detail
@@ -282,6 +297,7 @@ object RootManager {
     }
 
     fun rollback(ctx: Context): String {
+        VirtualMicEngine.stop()
         val exp = if (experimentalRouteOn(ctx)) experimentalRollback(ctx) + "\n" else ""
         val out = su("rm -rf /data/adb/modules/xeno_virtual_mic; echo rolled-back").second
         setInjectEnabled(ctx, false)

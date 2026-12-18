@@ -224,6 +224,7 @@ object SoundEngine {
     fun isPlaying(padId: Long): Boolean = currentPadId == padId
 
     fun stop() {
+        VirtualMicEngine.stopClip()
         MicMixer.stop()
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
@@ -240,6 +241,17 @@ object SoundEngine {
         // Only user-imported/recorded files exist now; nothing bundled to play.
         if (pad.kind != "file" || pad.path.isEmpty() || !File(pad.path).exists()) return
         currentPadId = pad.id
+        // v3.6 open-source injector: clip PCM mixes with real voice into
+        // the virtual mic feed instead of speaker/remote_submix playback.
+        if (RootManager.injectEnabled(ctx) && VirtualMicEngine.running) {
+            lastRoutedDevice = "virtual mic injector (voice + clip mix)"
+            VirtualMicEngine.onClipFinished = {
+                if (currentPadId == pad.id) { currentPadId = -1L; notifyStatus() }
+            }
+            VirtualMicEngine.playClip(pad.path, volume)
+            notifyStatus()
+            return
+        }
         try {
             val mp = MediaPlayer()
             mp.setAudioAttributes(
