@@ -29,6 +29,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.FrameLayout
 import android.widget.Toast
 import java.io.File
 import java.util.zip.ZipInputStream
@@ -67,8 +68,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pads = PadStore.load(this)
-        buildShell()
-        showTab("home")
+        showPortalSplash()
     }
 
     override fun onResume() {
@@ -92,6 +92,58 @@ class MainActivity : Activity() {
                 contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
             enabled.split(':').any { it.contains(packageName) }
         } catch (_: Exception) { false }
+    }
+
+    /** Portal opening: glowing ring, logo emerges, then Home. Tap to skip. */
+    private fun showPortalSplash() {
+        val frame = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF010208.toInt(), 0xFF061A33.toInt(), 0xFF1B0533.toInt()))
+        }
+        val ring = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x2200E5FF)
+                setStroke(dp(4), neon)
+            }
+            layoutParams = FrameLayout.LayoutParams(dp(240), dp(240), Gravity.CENTER)
+            scaleX = 0.2f; scaleY = 0.2f; alpha = 0f
+        }
+        val ring2 = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x00000000)
+                setStroke(dp(2), purple)
+            }
+            layoutParams = FrameLayout.LayoutParams(dp(290), dp(290), Gravity.CENTER)
+            scaleX = 0.2f; scaleY = 0.2f; alpha = 0f; rotation = 0f
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.xeno_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(dp(170), dp(170), Gravity.CENTER)
+            scaleX = 0.1f; scaleY = 0.1f; alpha = 0f
+        }
+        val title = label("XENO SOUND PRO", 22f, neon, bold = true).apply {
+            gravity = Gravity.CENTER; alpha = 0f
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER).apply { topMargin = dp(330) }
+        }
+        frame.addView(ring2); frame.addView(ring); frame.addView(logo); frame.addView(title)
+        setContentView(frame)
+        var done = false
+        fun finish() {
+            if (done) return; done = true
+            buildShell(); showTab("home")
+        }
+        frame.setOnClickListener { finish() }
+        ring.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(700).start()
+        ring2.animate().scaleX(1f).scaleY(1f).alpha(0.9f).rotation(180f).setDuration(1100).start()
+        logo.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(250).setDuration(800).start()
+        title.animate().alpha(1f).setStartDelay(600).setDuration(500).start()
+        frame.postDelayed({ finish() }, 1600)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -266,16 +318,17 @@ class MainActivity : Activity() {
         header.addView(ImageView(this).apply {
             setImageResource(R.drawable.xeno_logo)
             scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LinearLayout.LayoutParams(dp(76), dp(76)).apply { setMargins(0, 0, dp(12), 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(98), dp(98)).apply { setMargins(0, 0, dp(12), 0) }
         })
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        texts.addView(label("XENO", 24f, neon, bold = true).apply { letterSpacing = 0.08f })
-        texts.addView(label("SOUND PRO", 24f, purple, bold = true).apply { letterSpacing = 0.08f })
+        texts.addView(label("XENO", 29f, neon, bold = true).apply { letterSpacing = 0.08f })
+        texts.addView(label("SOUND PRO", 29f, purple, bold = true).apply { letterSpacing = 0.08f })
         texts.addView(label("Premium Gaming Soundboard", 12f, Color.WHITE, bold = true))
-        texts.addView(label("Play - Laugh - Dominate", 11f, muted))
+        texts.addView(label("Play - Laugh - Dominate", 12f, muted))
+        texts.addView(label("~ ~ ~ ~ ~ ~ ~ ~", 12f, neon))
         header.addView(texts)
         header.addView(label("PRO", 13f, 0xFFFFC400.toInt(), bold = true).apply {
             background = glass(12, 0xCC2A1E05.toInt(), 0xFFFFC400.toInt())
