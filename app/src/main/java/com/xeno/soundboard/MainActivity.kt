@@ -432,15 +432,22 @@ class MainActivity : Activity() {
                 append("\nOverlay permission: ${if (overlayOk) "ON" else "OFF"}")
                 append("\n\nGaming panel চালু থাকলে Free Fire খুললেই panel auto-expand হবে " +
                     "(Usage Access বা Accessibility ON থাকলে)। Panel drag, minimize, " +
-                    "category chip, favorite — সব game-এর উপর থেকেই, landscape-এও।")
+                    "category chip, favorite — সব game-এর উপর থেকেই, landscape-এও।\n" +
+                    "Panel বন্ধ: panel-এর লাল OFF ✕ button, অথবা X bubble long-press, " +
+                    "অথবা notification থেকে \"Panel বন্ধ করো\"। App Recents থেকে " +
+                    "সরালেও panel বন্ধ হয়ে যাবে।")
             },
             14f, muted
         ))
 
         contentBox.addView(actionButton("Gaming Panel চালু করো", R.drawable.ic_game, true) { startGaming() })
-        contentBox.addView(actionButton("Gaming Panel বন্ধ করো", R.drawable.ic_close) {
+        contentBox.addView(actionButton("Gaming Panel বন্ধ করো (OFF)", R.drawable.ic_close) {
+            PanelState.setEnabled(this, false)
+            SoundEngine.stop()
+            OverlayService.instance?.stopPanelAndSelf()
+            XenoAccessibilityService.instance?.hidePanel()
             stopService(Intent(this, OverlayService::class.java))
-            toast("Gaming panel বন্ধ")
+            toast("Gaming panel পুরা বন্ধ — X bubble আর আসবে না")
         })
         contentBox.addView(actionButton("Usage Access দাও (auto game detect)", R.drawable.ic_shield) {
             try {
@@ -940,6 +947,7 @@ class MainActivity : Activity() {
             } catch (_: Exception) {}
             return
         }
+        PanelState.setEnabled(this, true)
         val intent = Intent(this, OverlayService::class.java).putExtra("gaming", true)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)

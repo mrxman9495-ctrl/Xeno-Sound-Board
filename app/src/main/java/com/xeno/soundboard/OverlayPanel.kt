@@ -22,7 +22,7 @@ import android.widget.TextView
  * category chips, favorites, landscape-aware width.
  * Overlay shortcut only: no auto-click, macro or game modification.
  */
-class OverlayPanel(private val ctx: Context) {
+class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> Unit = {}) {
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var bubble: TextView? = null
     private var panel: View? = null
@@ -67,21 +67,30 @@ class OverlayPanel(private val ctx: Context) {
             x = dp(10); y = dp(160)
         }
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
+        var longPressed = false
+        val longPressRunnable = Runnable {
+            if (!moved) { longPressed = true; closeFully() }
+        }
         b.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY
-                    startX = params.x; startY = params.y; moved = false; true
+                    startX = params.x; startY = params.y; moved = false; longPressed = false
+                    b.postDelayed(longPressRunnable, 600)
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - downX).toInt(); val dy = (e.rawY - downY).toInt()
-                    if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(8)) moved = true
+                    if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(8)) {
+                        moved = true; b.removeCallbacks(longPressRunnable)
+                    }
                     params.x = startX + dx; params.y = startY + dy
                     try { wm.updateViewLayout(b, params) } catch (_: Exception) {}
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) togglePanel()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    b.removeCallbacks(longPressRunnable)
+                    if (!moved && !longPressed && e.action == MotionEvent.ACTION_UP) togglePanel()
                     true
                 }
                 else -> false
@@ -151,7 +160,21 @@ class OverlayPanel(private val ctx: Context) {
         }
         header.addView(headBtn("Stop") { SoundEngine.stop(); refreshGrid() })
         header.addView(headBtn("—") { minimize() })
-        header.addView(headBtn("✕") { minimize() })
+        header.addView(Button(ctx).apply {
+            text = "OFF ✕"; isAllCaps = false; textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFFB71C1C.toInt())
+                setStroke(dp(1), 0xFFFF5252.toInt())
+            }
+            setPadding(dp(12), dp(2), dp(12), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)
+            ).apply { setMargins(dp(4), 0, 0, 0) }
+            setOnClickListener { closeFully() }
+        })
         root.addView(header)
 
         // Category chips
@@ -196,7 +219,7 @@ class OverlayPanel(private val ctx: Context) {
         refreshGrid()
 
         root.addView(TextView(ctx).apply {
-            text = "Tap = play / stop  •  Panel drag করতে header ধরো"
+            text = "Tap = play/stop  •  Bubble long-press = panel OFF  •  OFF ✕ = পুরা বন্ধ"
             setTextColor(0xFF8FA8C8.toInt()); textSize = 11f
             setPadding(0, dp(8), 0, 0)
         })
@@ -303,6 +326,13 @@ class OverlayPanel(private val ctx: Context) {
         panel = null
         gridRef = null
         panelParams = null
+    }
+
+    /** Full OFF: remove bubble+panel, stop sound, tell owner to stop service. */
+    fun closeFully() {
+        SoundEngine.stop()
+        hide()
+        try { onCloseRequest() } catch (_: Exception) {}
     }
 
     fun hide() {

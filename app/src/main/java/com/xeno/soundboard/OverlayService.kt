@@ -3,6 +3,7 @@ package com.xeno.soundboard
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -13,9 +14,14 @@ import android.os.Looper
 
 /**
  * Gaming mode service: floating panel + Free Fire / MAX foreground
- * detection via UsageStats (when Usage Access is granted). When the
- * game comes to foreground the panel auto-expands once; when the user
- * leaves the game it minimizes back to the bubble.
+ * detection via UsageStats (when Usage Access is granted).
+ *
+ * OFF really means OFF (v2.2 fix): the panel OFF button, bubble
+ * long-press, the notification "Panel বন্ধ করো" action, the in-app
+ * stop button, and swiping the app away from Recents all remove the
+ * overlay, stop the foreground service and clear PanelState so the
+ * Accessibility service cannot resurrect the bubble. START_NOT_STICKY
+ * so Android does not restart it after the app is closed.
  */
 class OverlayService : Service() {
     private var panel: OverlayPanel? = null
@@ -23,16 +29,52 @@ class OverlayService : Service() {
     private var gameWasForeground = false
     private var polling = false
 
+    companion object {
+        const val ACTION_STOP = "com.xeno.soundboard.ACTION_STOP_PANEL"
+        @Volatile var instance: OverlayService? = null
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopPanelAndSelf()
+            return START_NOT_STICKY
+        }
+        PanelState.setEnabled(this, true)
         startForegroundNotification()
-        if (panel == null) panel = OverlayPanel(this).also { it.show() }
+        if (panel == null) {
+            panel = OverlayPanel(this) { stopPanelAndSelf() }.also { it.show() }
+        }
         if (intent?.getBooleanExtra("gaming", false) == true) {
             panel?.expand()
         }
         startPolling()
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    /** Full OFF: overlay gone, sound stopped, service + notification gone. */
+    fun stopPanelAndSelf() {
+        PanelState.setEnabled(this, false)
+        polling = false
+        handler.removeCallbacksAndMessages(null)
+        SoundEngine.stop()
+        panel?.hide(); panel = null
+        // Also kill any bubble the Accessibility service is showing.
+        XenoAccessibilityService.instance?.hidePanel()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // App swiped away from Recents = panel OFF.
+        stopPanelAndSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun startForegroundNotification() {
@@ -47,11 +89,22 @@ class OverlayService : Service() {
                     )
                 )
             }
+            val stopIntent = Intent(this, OverlayService::class.java)
+                .setAction(ACTION_STOP)
+            val stopPending = PendingIntent.getService(
+                this, 7102, stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
             val notification = Notification.Builder(this, channelId)
                 .setContentTitle("XENO SOUND PRO")
-                .setContentText("Gaming panel চালু আছে")
+                .setContentText("Gaming panel চালু আছে — বন্ধ করতে OFF চাপ দাও")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
+                .addAction(
+                    Notification.Action.Builder(
+                        null, "Panel বন্ধ করো (OFF)", stopPending
+                    ).build()
+                )
                 .build()
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(7101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -70,6 +123,10 @@ class OverlayService : Service() {
             override fun run() {
                 if (!polling) return
                 try {
+                    if (!PanelState.isEnabled(this@OverlayService)) {
+                        stopPanelAndSelf()
+                        return
+                    }
                     val fg = GameDetect.foregroundPackage(this@OverlayService)
                     val gameFg = GameDetect.isFreeFirePackage(fg)
                     if (gameFg && !gameWasForeground) {
@@ -81,7 +138,7 @@ class OverlayService : Service() {
                     }
                     gameWasForeground = gameFg
                 } catch (_: Exception) {}
-                handler.postDelayed(this, 2000)
+                if (polling) handler.postDelayed(this, 2000)
             }
         })
     }
@@ -90,6 +147,7 @@ class OverlayService : Service() {
         polling = false
         handler.removeCallbacksAndMessages(null)
         panel?.hide(); panel = null
+        if (instance === this) instance = null
         super.onDestroy()
     }
 }
