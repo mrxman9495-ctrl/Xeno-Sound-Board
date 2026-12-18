@@ -110,7 +110,7 @@ class ChamferDrawable(
         }
         strokePaint.color = stroke; strokePaint.strokeWidth = 1.4f * density
         canvas.drawPath(p, strokePaint)
-        strokePaint.color = 0x88FFB300; strokePaint.strokeWidth = 0.8f * density
+        strokePaint.color = 0x88FFB300.toInt(); strokePaint.strokeWidth = 0.8f * density
         canvas.drawPath(path(b, 4f * density), strokePaint)
         // bright top edge segment
         strokePaint.color = 0xFFFFC46B.toInt(); strokePaint.strokeWidth = 2f * density
@@ -193,7 +193,7 @@ class RingSpeakerView(ctx: Context) : View(ctx) {
         canvas.drawCircle(cx, cy, r * 0.86f, paint)
         paint.color = Portal.orange; paint.strokeWidth = r * 0.045f
         canvas.drawCircle(cx, cy, r * 0.92f, paint)
-        paint.color = 0x88FFB300; paint.strokeWidth = r * 0.02f
+        paint.color = 0x88FFB300.toInt(); paint.strokeWidth = r * 0.02f
         canvas.drawCircle(cx, cy, r * 0.78f, paint)
         // speaker body
         paint.style = Paint.Style.FILL; paint.color = Color.WHITE
