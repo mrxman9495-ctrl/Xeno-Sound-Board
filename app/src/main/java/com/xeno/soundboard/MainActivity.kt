@@ -637,7 +637,7 @@ class MainActivity : Activity() {
             16f, green, bold = true
         ))
         status.addView(label(
-            "Detects Free Fire (Installed & Active)\nFree Fire MAX (Installed & Active)   ◎",
+            "Detects Free Fire (Installed & Active)\nFree Fire MAX (Installed & Active)",
             13f, muted
         ))
         status.addView(actionButton("Launch Free Fire & Overlay", R.drawable.ic_game, primary = true) {

@@ -184,7 +184,7 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         header.addView(headBtn("STOP") { SoundEngine.stop(); refreshGrid() })
         header.addView(headBtn("—") { minimize() })
         header.addView(Button(ctx).apply {
-            text = "OFF ✕"; isAllCaps = false; textSize = 13f
+            text = "OFF"; isAllCaps = false; textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
@@ -365,8 +365,10 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
                 val playing = SoundEngine.isPlaying(pad.id)
                 val accent = PadStore.accents[pad.color % PadStore.accents.size]
                 val btn = Button(ctxLocal).apply {
-                    text = (if (playing) "■ " else "▶ ") + cleanName(pad.name) +
-                        if (pad.favorite) " ★" else ""
+                    text = cleanName(pad.name) + if (pad.favorite) " (Fav)" else ""
+                    setCompoundDrawablesWithIntrinsicBounds(
+                        if (playing) R.drawable.ic_stop else R.drawable.ic_play, 0, 0, 0)
+                    compoundDrawablePadding = dp(4)
                     maxLines = 2
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     setPadding(dp(6), dp(4), dp(6), dp(4))
