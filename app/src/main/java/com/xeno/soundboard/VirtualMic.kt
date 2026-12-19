@@ -595,11 +595,21 @@ object InjectorMain {
                             if (a > clipPeak) clipPeak = a
                         }
                         val bbOut = ByteBuffer.wrap(outBuf).order(ByteOrder.LITTLE_ENDIAN)
-                        // Android 17 privileged injector mixes reject capture formats above 16 kHz.
-                        // Downsample the already-mixed 48 kHz signal by 3 to 16 kHz mono.
-                        for (i in 0 until 480 step 3) {
-                            val mic = if (micGateOpen && i < micN) micBuf[i].toInt() else 0
-                            var v = (if (clipPeak > 200) (mic * 0.35f).toInt() else mic) + clipSamples[i].toInt()
+                        // Android 17 privileged injector accepts 16 kHz mono PCM16.
+                        // Average each 3-sample 48 kHz block before decimation;
+                        // selecting every third sample caused aliasing/harsh audio.
+                        // Keep mic and clip aligned in the same 10 ms frame.
+                        for (base in 0 until 480 step 3) {
+                            var micSum = 0
+                            var clipSum = 0
+                            for (j in 0..2) {
+                                val idx = base + j
+                                if (micGateOpen && idx < micN) micSum += micBuf[idx].toInt()
+                                clipSum += clipSamples[idx].toInt()
+                            }
+                            val mic = micSum / 3
+                            val clip = clipSum / 3
+                            var v = (if (clipPeak > 200) (mic * 0.35f).toInt() else mic) + clip
                             v = when {
                                 v > 24000 -> 24000 + (v - 24000) / 4
                                 v < -24000 -> -24000 + (v + 24000) / 4
