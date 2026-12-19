@@ -436,7 +436,11 @@ object RootManager {
         ).second)
         sb.append("\nALSA cards:\n").append(su("cat /proc/asound/cards 2>/dev/null; ls /dev/snd 2>/dev/null").second)
         val text = sb.toString()
-        try { File(ctx.filesDir, "xeno_mic_diagnostic.txt").writeText(text) } catch (_: Exception) {}
+        try {
+            val dest = File(ctx.filesDir, "xeno_mic_diagnostic.txt.xenc")
+            if (!Vault.encryptBytes(text.toByteArray(Charsets.UTF_8), dest))
+                dest.delete()
+        } catch (_: Exception) {}
         return text
     }
 }

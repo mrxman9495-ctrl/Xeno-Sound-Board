@@ -52,7 +52,9 @@ object PadStore {
 
     fun load(ctx: Context): MutableList<Pad> {
         val prefs = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY, null)
+        // v4.7: library is AES-GCM encrypted; locked vault = no access.
+        val raw = Vault.decryptString(prefs.getString(KEY, null))
+        if (!Vault.unlocked) return mutableListOf()
         if (raw.isNullOrEmpty()) {
             val d = defaults()
             save(ctx, d)
@@ -82,6 +84,15 @@ object PadStore {
         } catch (_: Exception) {
             val d = defaults(); save(ctx, d); return d
         }
+        // v4.7 migration: plain clip/thumb paths now point at .xenc files.
+        var remapped = false
+        for (pad in out) {
+            if (pad.path.isNotEmpty() && !pad.path.endsWith(".xenc") &&
+                File(pad.path + ".xenc").exists()) { pad.path += ".xenc"; remapped = true }
+            if (pad.thumb.isNotEmpty() && !pad.thumb.endsWith(".xenc") &&
+                File(pad.thumb + ".xenc").exists()) { pad.thumb += ".xenc"; remapped = true }
+        }
+        if (remapped) save(ctx, out)
         if (!prefs.getBoolean("seeded_v6", false)) {
             // User wants NO preset sounds: purge every bundled/raw/tone/tts pad
             // from older versions, keep only his own imported/recorded files.
@@ -99,11 +110,13 @@ object PadStore {
             val known = out.map { it.path }.toHashSet()
             val orphans = soundsDir(ctx).listFiles()?.filter {
                 it.isFile && it.length() > 0 && it.absolutePath !in known &&
-                    it.extension.lowercase() in listOf("mp3","wav","ogg","m4a","aac","flac")
+                    (it.extension.lowercase() in listOf("mp3","wav","ogg","m4a","aac","flac") ||
+                     it.name.endsWith(".xenc"))
             } ?: emptyList()
             if (orphans.isNotEmpty()) {
                 for (f in orphans.sortedBy { it.lastModified() }) {
                     out.add(Pad(f.lastModified(), f.nameWithoutExtension
+                        .removeSuffix(".xenc").substringBeforeLast('.')
                         .replace(Regex("^(pad|pack|voice)_\\d+_?\\d*"), "My Sound")
                         .ifBlank { "My Sound" },
                         "file", f.absolutePath, color = out.size % colors.size,
@@ -144,12 +157,12 @@ object PadStore {
         // commit (not apply): imported clips must survive an immediate
         // restart / process kill right after import.
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-            .putString(KEY, arr.toString()).commit()
+            .putString(KEY, Vault.encryptString(arr.toString())).commit()
     }
 
     fun customCategories(ctx: Context): MutableList<String> {
-        val raw = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-            .getString("custom_cats", "") ?: ""
+        val raw = Vault.decryptString(ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .getString("custom_cats", "")) ?: ""
         return if (raw.isBlank()) mutableListOf()
         else raw.split("\n").filter { it.isNotBlank() }.toMutableList()
     }
@@ -159,7 +172,7 @@ object PadStore {
         if (name.isNotBlank() && name !in cats && name !in Categories.builtIn) {
             cats.add(name)
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
-                .putString("custom_cats", cats.joinToString("\n")).apply()
+                .putString("custom_cats", Vault.encryptString(cats.joinToString("\n"))).apply()
         }
     }
 
@@ -167,11 +180,9 @@ object PadStore {
         Categories.builtIn + customCategories(ctx)
 
     fun volume(ctx: Context): Float =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getFloat("volume", 0.9f)
+        stringPref(ctx, "volume", "0.9").toFloatOrNull() ?: 0.9f
 
-    fun setVolume(ctx: Context, v: Float) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putFloat("volume", v).apply()
-    }
+    fun setVolume(ctx: Context, v: Float) = setStringPref(ctx, "volume", v.toString())
 
     fun soundsDir(ctx: Context): File {
         val d = File(ctx.filesDir, "sounds")
@@ -179,21 +190,31 @@ object PadStore {
         return d
     }
 
+    // v4.7: every setting value is AES-GCM encrypted at rest.
     fun boolPref(ctx: Context, key: String, default: Boolean): Boolean =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(key, default)
-    fun setBoolPref(ctx: Context, key: String, v: Boolean) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putBoolean(key, v).apply()
+        stringPref(ctx, key, default.toString()).toBooleanStrictOrNull() ?: default
+    fun setBoolPref(ctx: Context, key: String, v: Boolean) =
+        setStringPref(ctx, key, v.toString())
+    fun stringPref(ctx: Context, key: String, default: String): String {
+        val prefs = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val stored = try { prefs.getString(key, null) } catch (_: Exception) { null }
+        if (stored != null) return Vault.decryptString(stored) ?: default
+        // Legacy plain typed values from before v4.7.
+        return try {
+            when (val v = prefs.all[key]) {
+                is Boolean, is Int, is Float, is Long -> v.toString()
+                else -> default
+            }
+        } catch (_: Exception) { default }
     }
-    fun stringPref(ctx: Context, key: String, default: String): String =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(key, default) ?: default
     fun setStringPref(ctx: Context, key: String, v: String) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(key, v).apply()
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putString(key, Vault.encryptString(v)).apply()
     }
     fun intPref(ctx: Context, key: String, default: Int): Int =
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getInt(key, default)
-    fun setIntPref(ctx: Context, key: String, v: Int) {
-        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putInt(key, v).apply()
-    }
+        stringPref(ctx, key, default.toString()).toIntOrNull() ?: default
+    fun setIntPref(ctx: Context, key: String, v: Int) =
+        setStringPref(ctx, key, v.toString())
     fun resetSettings(ctx: Context) {
         val e = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
         for (k in listOf("boost","stop_on_exit","fade_out","zip_auto_extract",
@@ -216,6 +237,7 @@ object PadStore {
  */
 object SoundEngine {
     private var player: MediaPlayer? = null
+    private var tempClip: File? = null
     var currentPadId: Long = -1L
     @Volatile private var reviveFailedAt = 0L
         private set
@@ -232,6 +254,8 @@ object SoundEngine {
     fun stop() {
         VirtualMicEngine.stopClip()
         MicMixer.stop()
+        try { tempClip?.delete() } catch (_: Exception) {}
+        tempClip = null
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
         player = null
@@ -246,6 +270,10 @@ object SoundEngine {
         stop()
         // Only user-imported/recorded files exist now; nothing bundled to play.
         if (pad.kind != "file" || pad.path.isEmpty() || !File(pad.path).exists()) return
+        // v4.7: clip is encrypted at rest; decrypt to cache only to play.
+        val playFile = Vault.playableFile(ctx, pad.path) ?: return
+        if (playFile.absolutePath != pad.path) tempClip = playFile
+        val playPath = playFile.absolutePath
         currentPadId = pad.id
         // v3.6 open-source injector: clip PCM mixes with real voice into
         // the virtual mic feed instead of speaker/remote_submix playback.
@@ -261,9 +289,10 @@ object SoundEngine {
                 if (VirtualMicEngine.ensureRunning(ctx)) {
                     VirtualMicEngine.dumpAudioDiag("clip tap after revive")
                     VirtualMicEngine.onClipFinished = {
+                        try { tempClip?.delete() } catch (_: Exception) {}; tempClip = null
                         if (currentPadId == pad.id) { currentPadId = -1L; notifyStatus() }
                     }
-                    VirtualMicEngine.playClip(pad.path, volume)
+                    VirtualMicEngine.playClip(playPath, volume)
                 } else {
                     reviveFailedAt = System.currentTimeMillis()
                     TerminalLog.add("clip WARNING: revive failed, fallback speaker route")
@@ -278,9 +307,10 @@ object SoundEngine {
             VirtualMicEngine.dumpAudioDiag("clip tap")
             lastRoutedDevice = "virtual mic injector (voice + clip mix)"
             VirtualMicEngine.onClipFinished = {
+                try { tempClip?.delete() } catch (_: Exception) {}; tempClip = null
                 if (currentPadId == pad.id) { currentPadId = -1L; notifyStatus() }
             }
-            VirtualMicEngine.playClip(pad.path, volume)
+            VirtualMicEngine.playClip(playPath, volume)
             notifyStatus()
             return
         }
@@ -304,7 +334,7 @@ object SoundEngine {
                     if (sub != null) mp.setPreferredDevice(sub)
                 } catch (_: Exception) {}
             }
-            mp.setDataSource(pad.path)
+            mp.setDataSource(playPath)
             mp.setVolume(volume, volume)
             mp.setOnCompletionListener { stop() }
             mp.setOnErrorListener { _, _, _ -> stop(); true }

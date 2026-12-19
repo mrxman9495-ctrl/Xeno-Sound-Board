@@ -82,12 +82,71 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TerminalLog.addListener(terminalListener)
-        pads = PadStore.load(this)
-        showPortalSplash()
+        pads = mutableListOf()
+        // v4.7: PIN lock first. Wrong PIN = no library, no settings.
+        if (Vault.unlocked) { pads = PadStore.load(this); showPortalSplash() }
+        else showPinLock()
+    }
+
+    /** PIN entry screen (owner PIN, hash-checked in Vault). */
+    private fun showPinLock() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            background = PortalBackgroundDrawable(resources.displayMetrics.density)
+            setPadding(dp(40), dp(20), dp(40), dp(20))
+        }
+        root.addView(ImageView(this).apply {
+            setImageResource(R.drawable.xeno_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LinearLayout.LayoutParams(dp(96), dp(96))
+                .apply { gravity = Gravity.CENTER_HORIZONTAL }
+        })
+        root.addView(label("XENO SOUND PRO", 20f, neon, bold = true).apply {
+            gravity = Gravity.CENTER })
+        root.addView(label("Enter PIN to unlock", 13f, muted).apply {
+            gravity = Gravity.CENTER })
+        val pinInput = EditText(this).apply {
+            hint = "PIN"; gravity = Gravity.CENTER; textSize = 20f
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or
+                android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setTextColor(Color.WHITE); setHintTextColor(muted)
+            background = glass(14)
+            layoutParams = LinearLayout.LayoutParams(dp(220), dp(56))
+                .apply { gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, dp(10), 0, dp(6)) }
+        }
+        val error = label("", 12f, red).apply { gravity = Gravity.CENTER }
+        root.addView(pinInput); root.addView(error)
+        root.addView(actionButton("UNLOCK", primary = true) {
+            val pin = pinInput.text.toString()
+            pinInput.setText("")
+            error.text = "Checking..."
+            Thread {
+                val ok = Vault.unlock(this, pin)
+                runOnUiThread {
+                    if (ok) {
+                        pads = PadStore.load(this)
+                        TerminalLog.add("Vault unlocked - clips/settings decrypted in memory only")
+                        showPortalSplash()
+                    } else {
+                        error.text = "Wrong PIN - access denied"
+                        TerminalLog.add("Vault: wrong PIN attempt blocked")
+                    }
+                }
+            }.start()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(220), dp(52))
+                .apply { gravity = Gravity.CENTER_HORIZONTAL }
+        })
+        root.addView(label(
+            "Clips and settings are AES encrypted. " +
+            "A root user can still extract data from an unlocked phone.",
+            10f, muted).apply { gravity = Gravity.CENTER })
+        setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
+        if (!Vault.unlocked) return
         SoundEngine.onStatusChanged = { runOnUiThread { refreshGrid() } }
         // Refresh every permission status when returning from Settings:
         // overlay / usage access / accessibility / mic / root are re-read
@@ -392,7 +451,9 @@ class MainActivity : Activity() {
         var out = "0:00"
         try {
             val r = MediaMetadataRetriever()
-            r.setDataSource(pad.path)
+            val playFile = Vault.playableFile(this, pad.path)
+            r.setDataSource(playFile?.absolutePath ?: pad.path)
+            if (playFile != null && playFile.absolutePath != pad.path) playFile.delete()
             val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             r.release()
             val s = (ms / 1000).toInt()
@@ -593,7 +654,12 @@ class MainActivity : Activity() {
         }
         if (pad.thumb.isNotEmpty() && File(pad.thumb).exists()) {
             row.addView(ImageView(this).apply {
-                try { setImageBitmap(BitmapFactory.decodeFile(pad.thumb)) } catch (_: Exception) {}
+                try {
+                    val bytes = Vault.decryptBytes(File(pad.thumb))
+                    if (bytes != null) setImageBitmap(
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+                    else setImageBitmap(BitmapFactory.decodeFile(pad.thumb))
+                } catch (_: Exception) {}
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply { setMargins(0, 0, dp(12), 0) }
             })
@@ -721,7 +787,12 @@ class MainActivity : Activity() {
         }
         if (pad.thumb.isNotEmpty() && File(pad.thumb).exists()) {
             top.addView(ImageView(this).apply {
-                try { setImageBitmap(BitmapFactory.decodeFile(pad.thumb)) } catch (_: Exception) {}
+                try {
+                    val bytes = Vault.decryptBytes(File(pad.thumb))
+                    if (bytes != null) setImageBitmap(
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+                    else setImageBitmap(BitmapFactory.decodeFile(pad.thumb))
+                } catch (_: Exception) {}
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             })
@@ -1170,7 +1241,7 @@ class MainActivity : Activity() {
         tools.addView(terminalScroll)
         // Real terminal (v4.4): type a command, RUN it, live output above.
         val termPrefs = getSharedPreferences("xeno_terminal", MODE_PRIVATE)
-        val termHistory = (termPrefs.getString("history", "") ?: "")
+        val termHistory = (Vault.decryptString(termPrefs.getString("history", "")) ?: "")
             .split("\n").filter { it.isNotBlank() }.toMutableList()
         var histIndex = termHistory.size
         val cmdInput = EditText(this).apply {
@@ -1190,7 +1261,8 @@ class MainActivity : Activity() {
             termHistory.add(cmd)
             while (termHistory.size > 50) termHistory.removeAt(0)
             histIndex = termHistory.size
-            termPrefs.edit().putString("history", termHistory.joinToString("\n")).apply()
+            termPrefs.edit().putString("history",
+                Vault.encryptString(termHistory.joinToString("\n"))).apply()
             cmdInput.setText("")
             TerminalLog.add("$ " + cmd)
             if (cmd.startsWith("su") || cmd.contains(" su ")) {
@@ -1543,6 +1615,10 @@ class MainActivity : Activity() {
         cats.addView(actionButton("Clear Cache") {
             cacheDir.deleteRecursively(); cacheDir.mkdirs(); toast("Cache cleared"); showTab("settings")
         })
+        cats.addView(actionButton("Lock Vault Now (PIN)", danger = true) {
+            SoundEngine.stop(); Vault.wipePlayCache(this); Vault.lock()
+            pads = mutableListOf(); showPinLock()
+        })
         cats.addView(actionButton("Reset All Settings to Default", danger = true) {
             AlertDialog.Builder(this)
                 .setTitle("Reset all settings?")
@@ -1561,7 +1637,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         })
-        about.addView(portalTitle(this, "XENO SOUND PRO v3.7", 18f).apply { gravity = Gravity.CENTER })
+        about.addView(portalTitle(this, "XENO SOUND PRO v4.7", 18f).apply { gravity = Gravity.CENTER })
         about.addView(label("Built for Free Fire & Free Fire MAX\nEmpty library - import your own clips.\nAndroid 10+ - Debug-signed build", 13f, muted).apply {
             gravity = Gravity.CENTER
         })
@@ -1665,9 +1741,9 @@ class MainActivity : Activity() {
                                 .buildDocumentUriUsingTree(treeUri, childId)
                             try {
                                 val dest = File(PadStore.soundsDir(this),
-                                    "pad_${System.currentTimeMillis()}_${(0..99999).random()}.$ext")
+                                    "pad_${System.currentTimeMillis()}_${(0..99999).random()}.$ext.xenc")
                                 contentResolver.openInputStream(fileUri)?.use { input ->
-                                    dest.outputStream().use { input.copyTo(it) }
+                                    Vault.encryptStream(input, dest)
                                 }
                                 if (dest.length() > 0) {
                                     pads.add(Pad(
@@ -1713,8 +1789,8 @@ class MainActivity : Activity() {
                         val ext = entryName.substringAfterLast('.', "").lowercase()
                         if (!entry.isDirectory && ext in listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")) {
                             val dest = File(PadStore.soundsDir(this),
-                                "pack_${System.currentTimeMillis()}_${(0..99999).random()}.$ext")
-                            dest.outputStream().use { out -> zip.copyTo(out) }
+                                "pack_${System.currentTimeMillis()}_${(0..99999).random()}.$ext.xenc")
+                            Vault.encryptStream(zip, dest)
                             if (dest.length() > 0) {
                                 pads.add(Pad(
                                     System.currentTimeMillis() + (0..99999).random(),
@@ -1750,9 +1826,9 @@ class MainActivity : Activity() {
             // Picker already filters audio/*; unknown extension still imports.
             if (ext !in listOf("mp3", "wav", "ogg", "m4a", "aac", "flac")) ext = "mp3"
             val dest = File(PadStore.soundsDir(this),
-                "pad_${System.currentTimeMillis()}_${(0..9999).random()}.$ext")
+                "pad_${System.currentTimeMillis()}_${(0..9999).random()}.$ext.xenc")
             contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { input.copyTo(it) }
+                Vault.encryptStream(input, dest)
             } ?: return false
             if (dest.length() == 0L) { dest.delete(); return false }
             val cat = if (selectedCategory in listOf(Categories.ALL, Categories.FAVORITES))
@@ -1789,9 +1865,9 @@ class MainActivity : Activity() {
                 val uri = data.data ?: return
                 val pad = pendingThumbPad ?: return
                 try {
-                    val dest = File(PadStore.thumbsDir(this), "thumb_${pad.id}.jpg")
+                    val dest = File(PadStore.thumbsDir(this), "thumb_${pad.id}.jpg.xenc")
                     contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { input.copyTo(it) }
+                        Vault.encryptStream(input, dest)
                     }
                     pad.thumb = dest.absolutePath
                     PadStore.save(this, pads); refreshGrid()
@@ -1853,7 +1929,14 @@ class MainActivity : Activity() {
         if (recorder != null) {
             try { recorder?.stop() } catch (_: Exception) {}
             recorder?.release(); recorder = null
-            val f = recordFile
+            val rawRec = recordFile
+            val f = if (rawRec != null && rawRec.exists() && rawRec.length() > 0) {
+                val enc = File(PadStore.soundsDir(this),
+                    "voice_${System.currentTimeMillis()}.m4a.xenc")
+                val ok = Vault.encryptStream(rawRec.inputStream(), enc)
+                rawRec.delete()
+                if (ok) enc else null
+            } else null
             if (f != null && f.exists() && f.length() > 0) {
                 val cat = if (selectedCategory in listOf(Categories.ALL, Categories.FAVORITES))
                     "My Clips" else selectedCategory
@@ -1873,7 +1956,7 @@ class MainActivity : Activity() {
             toast("Allow microphone permission, then tap Record again")
             return
         }
-        val f = File(PadStore.soundsDir(this), "voice_${System.currentTimeMillis()}.m4a")
+        val f = File(cacheDir, "voice_${System.currentTimeMillis()}.m4a")
         recordFile = f
         val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
             MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
