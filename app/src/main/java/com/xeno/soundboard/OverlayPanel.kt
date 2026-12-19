@@ -166,14 +166,16 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
         }
         header.addView(TextView(ctx).apply {
             text = when {
-                RootManager.injectEnabled(ctx) -> "MIC: INJECT ON"
+                VirtualMicEngine.routeActive -> "MIC: ACTIVE"
+                VirtualMicEngine.running -> "MIC: REGISTERED"
+                RootManager.injectEnabled(ctx) -> "MIC: NOT ACTIVE"
                 RootManager.rootGranted(ctx) && RootManager.lastCompatible(ctx) -> "MIC: READY"
                 RootManager.experimentalRouteOn(ctx) -> "MIC: EXP ON"
                 RootManager.rootGranted(ctx) -> "MIC: TAP INJECT"
                 else -> "MIC: SPEAKER"
             }
             textSize = 10f; typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (RootManager.injectEnabled(ctx)) 0xFF2EE66B.toInt() else 0xFFFFC400.toInt())
+            setTextColor(if (VirtualMicEngine.routeActive) 0xFF2EE66B.toInt() else 0xFFFFC400.toInt())
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat(); setColor(0xCC0A1A33.toInt()); setStroke(dp(1), deepRed)
             }

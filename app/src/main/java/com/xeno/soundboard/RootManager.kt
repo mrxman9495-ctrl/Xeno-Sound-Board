@@ -116,7 +116,7 @@ object RootManager {
 
         fun status(uid0: Boolean, tinymix: Boolean, hint: Boolean, alsa: Boolean,
                    module: Boolean, missing: List<String>, detail: String): RootStatus {
-            val compatible = uid0 && alsa && hint
+            val compatible = uid0 && Build.VERSION.SDK_INT >= 33
             setCompatible(ctx, compatible)
             return RootStatus(device, android, arch, manager, suFound, uid0, kernel,
                 tinymix, hint, alsa, remoteSubmix, remoteSubmixOutput, module, compatible, missing, detail)
@@ -168,7 +168,7 @@ object RootManager {
         if (!tinymix) missing.add("tinymix is missing - audio HAL mixer control is unavailable (not needed for remote_submix route)")
         if (!moduleInstalled) missing.add("XENO Virtual Mic module is not installed")
 
-        val compatible = alsaLoopback && loopbackHint
+        val compatible = Build.VERSION.SDK_INT >= 33
         val detail = buildString {
             append(head)
             append("Root: OK (uid=0, permission remembered)\n")
@@ -225,27 +225,15 @@ object RootManager {
             setInjectEnabled(ctx, true)
             return injectorMsg
         }
-        if (!s.compatible) {
-            // Fallback route without snd-aloop: remote_submix HAL loopback.
-            if (s.remoteSubmix && s.remoteSubmixOutput) {
-                log("Fallback: trying remote_submix route...")
-                val fb = experimentalApply(ctx, s)
-                fb.lineSequence().take(12).forEach { log("  fallback: $it") }
-                return "Injector route failed, trying fallback.\n" + injectorMsg +
-                    "\n\n" + fb
-            }
-            setInjectEnabled(ctx, false)
-            return "Virtual Mic Inject could NOT be enabled on this device.\n\n" + s.detail
-        }
-        val cmd = if (enable)
-            "sh /data/adb/modules/xeno_virtual_mic/service.sh 2>/dev/null; echo started"
-        else "pkill -f xeno_virtual_mic 2>/dev/null; echo stopped"
-        val out = su(cmd).second
-        setInjectEnabled(ctx, enable)
-        return if (enable)
-            "Virtual Mic Inject: ON (route prepared). Test in a real Free Fire voice " +
-                "chat to confirm teammates hear the clip.\n" + out.trim()
-        else "Virtual Mic Inject: OFF.\n" + out.trim()
+        // v4.9 AUDIT: remote_submix bind-mount fallback and snd-aloop module
+        // route REMOVED from inject path. Reasons: edited system audio
+        // policy + audioserver restart, route never proved game capture,
+        // and spec requires AudioPolicy recording routing only. Legacy
+        // rollback (experimentalRollback) is retained solely to unmount
+        // any mount an older version left behind (backup/restore).
+        setInjectEnabled(ctx, false)
+        return "AudioPolicy injector could NOT register. No fallback route was " +
+            "applied and no system audio config was changed.\n" + injectorMsg
     }
 
     /** Device-specific module ZIP, only when genuinely compatible. */
@@ -421,7 +409,7 @@ object RootManager {
         sb.append("XENO SOUND PRO mic diagnostic\n")
         sb.append("Inject enabled: ${injectEnabled(ctx)}  Experimental route: ${experimentalRouteOn(ctx)}\n")
         sb.append("Last clip routed device: ${SoundEngine.lastRoutedDevice}\n")
-        sb.append("MicMixer active: ${MicMixer.active}\n\n")
+        sb.append("Route state: ${VirtualMicEngine.routeState()} activeMix=${VirtualMicEngine.activeMixName}\n\n")
         sb.append(s.detail).append("\n\nPolicy files:\n")
         for (f in files) {
             val info = su(

@@ -42,6 +42,18 @@ object VirtualMicEngine {
     private const val PORT = 49321
     @Volatile var running = false
         private set
+    // v4.9 honest route state: REGISTERED = policy accepted by audioserver,
+    // ACTIVE = a game capture actually matched an injector mix (mix state 2).
+    // UI must never show ACTIVE on READY alone.
+    @Volatile var routeActive = false
+        private set
+    @Volatile var activeMixName = ""
+        private set
+    fun routeState(): String = when {
+        routeActive -> "ACTIVE"
+        running -> "REGISTERED"
+        else -> "OFF"
+    }
     @Volatile var lastError = ""
         private set
     var onClipFinished: (() -> Unit)? = null
@@ -88,6 +100,14 @@ object VirtualMicEngine {
             lastError = "Android 13+ required for AudioPolicy injector (this phone: API ${Build.VERSION.SDK_INT})"
             log(lastError); return lastError
         }
+        routeActive = false; activeMixName = ""
+        log("AUDIT device=" + Build.MANUFACTURER + " " + Build.MODEL +
+            " Android=" + Build.VERSION.RELEASE + " API=" + Build.VERSION.SDK_INT +
+            " fingerprint=" + Build.FINGERPRINT)
+        log("AUDIT app MODIFY_AUDIO_ROUTING granted=" +
+            (ctx.checkSelfPermission("android.permission.MODIFY_AUDIO_ROUTING") ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED) +
+            " (signature|privileged: normal app is denied, root daemon registers instead)")
         val apk = ctx.applicationInfo.sourceDir
         log("INJECT step 1/5: preparing daemon (apk=$apk)")
         log("INJECT: wired headset mic will be captured only during gaming session")
@@ -122,7 +142,7 @@ object VirtualMicEngine {
             catch (_: Exception) { null }
         }
         log("INJECT target game uids: " +
-            if (ffUids.isEmpty()) "none installed (preset mix only)"
+            if (ffUids.isEmpty()) "none installed - injector will refuse"
             else ffUids.joinToString(", ") { it.first + "=" + it.second })
         if (XenoAccessibilityService.gameForeground) {
             log("INJECT NOTE: Free Fire already open - after READY toggle team mic OFF then ON (or reopen game) so its capture reroutes to injector")
@@ -184,10 +204,11 @@ object VirtualMicEngine {
         running = true
         startMixer(ctx.applicationContext, log)
         log("INJECT step 5/5: READY handshake OK")
-        log("MIC STATUS: READY - real mic + clip mix streaming (wired headset)")
-        return "Virtual mic injector: ON ($readyLine). Your real voice + clips mix " +
-            "into the mic feed for MIC / VOICE_COMMUNICATION recording apps. " +
-            "Test in Free Fire voice chat to confirm teammates hear it."
+        log("MIC STATUS: REGISTERED - AudioPolicy route registered for Free Fire UID only, " +
+            "waiting for game capture (ACTIVE only when MIX STATE state=2)")
+        return "AudioPolicy injector REGISTERED ($readyLine), Free Fire UID only. " +
+            "Open Free Fire / toggle team mic OFF-ON; ACTIVE appears only when the " +
+            "game recording client matches the injector mix."
     }
 
     /** v4.5 revive: READY earlier but engine died (process/socket/daemon).
@@ -236,7 +257,20 @@ object VirtualMicEngine {
                 sock.getInputStream().bufferedReader().forEachLine { line ->
                     lastDaemonSeen = System.currentTimeMillis()
                     if (line == "HB") return@forEachLine
-                    if (line.isNotBlank()) TerminalLog.add("daemon: $line")
+                    if (line.isNotBlank()) {
+                        TerminalLog.add("daemon: $line")
+                        if (line.contains("INJECTOR MIX STATE")) {
+                            val st = Regex("state=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull()
+                            val nm = Regex("name=([^ ]+)").find(line)?.groupValues?.get(1) ?: ""
+                            if (st == 2) {
+                                routeActive = true; activeMixName = nm
+                                TerminalLog.add("MIC STATUS: ACTIVE - game capture matched injector mix=$nm")
+                            } else if (st != null) {
+                                routeActive = false
+                                TerminalLog.add("MIC STATUS: REGISTERED - mix state=$st, game capture not matched yet")
+                            }
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 if (!stopping) TerminalLog.add("daemon: status stream error ${e.javaClass.simpleName}: ${e.message}")
@@ -270,6 +304,7 @@ object VirtualMicEngine {
     fun stop() {
         stopping = true
         running = false
+        routeActive = false; activeMixName = ""
         clipQueue.clear(); clipChunk = null; clipActive = false
         try { out?.close() } catch (_: Exception) {}
         try { socket?.close() } catch (_: Exception) {}
@@ -487,6 +522,10 @@ object VirtualMicEngine {
                     }
                     pending = if (pending.isEmpty()) resampled else pending + resampled
                     while (pending.size >= 4800 && gen == clipGeneration) {
+                        // v4.9 backpressure: decode ran far ahead (696 chunks
+                        // queued in log) causing stale clip audio + drops.
+                        while (clipQueue.size > 40 && gen == clipGeneration && running)
+                            Thread.sleep(20)
                         clipQueue.add(pending.copyOfRange(0, 4800))
                         pending = pending.copyOfRange(4800, pending.size)
                     }
@@ -533,6 +572,13 @@ object InjectorMain {
             .mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }
         dlog("INJECTOR_MAIN start port=$port uid=" + android.os.Process.myUid() +
             " excludeAppUid=$appUid targetUids=$targetUids")
+        try {
+            dlog("INJECTOR selinux=" + java.io.File("/proc/self/attr/current").readText().trim())
+        } catch (_: Exception) {}
+        if (targetUids.isEmpty()) {
+            dlog("INJECTOR FAILED: no Free Fire UID resolved - refusing all-app preset route")
+            return
+        }
         try { android.os.Looper.prepareMainLooper() } catch (_: Exception) {}
         try {
             val tracks = createInjectorTracks(appUid, targetUids)
@@ -571,9 +617,10 @@ object InjectorMain {
                 dlog("INJECTOR client connected")
                 try {
                     val input = client.getInputStream()
-                    val buf = ByteArray(19200)
+                    val buf = ByteArray(1920) // 10ms stereo 48k, no burst
                     var total = 0L
                     var dropped = 0L
+                    var pcmPeak = 0
                     var lastReport = System.currentTimeMillis()
                     while (true) {
                         val n = input.read(buf)
@@ -594,11 +641,19 @@ object InjectorMain {
                             if (w > best) best = w
                         }
                         if (best < n) dropped += (n - best.coerceAtLeast(0))
+                        var i = 0
+                        while (i + 1 < n) {
+                            val s = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toShort().toInt()
+                            if (kotlin.math.abs(s) > pcmPeak) pcmPeak = kotlin.math.abs(s)
+                            i += 2
+                        }
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 5000) {
                             lastReport = now
-                            dlog("INJECTOR PCM total=$total dropped=$dropped underruns=" + track.underrunCount +
-                                " playState=" + track.playState)
+                            dlog("INJECTOR PCM total=$total dropped=$dropped underruns=" +
+                                tracks.maxOf { it.underrunCount } + " pcmPeak=$pcmPeak" +
+                                " format=48000Hz/stereo/PCM16 playState=" + track.playState)
+                            pcmPeak = 0
                         }
                     }
                     dlog("INJECTOR PCM total bytes=$total")
@@ -677,36 +732,10 @@ object InjectorMain {
                 .invoke(b, rule, value)
         }
 
-        // Mix 1: every capture preset (general voice apps), own UID excluded
-        // so the mixer never hears its own injection.
-        val presetRule = buildRule { b ->
-            val presets = intArrayOf(
-                MediaRecorder.AudioSource.DEFAULT,
-                MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.CAMCORDER,
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                MediaRecorder.AudioSource.UNPROCESSED,
-                MediaRecorder.AudioSource.VOICE_PERFORMANCE,
-            )
-            for (preset in presets) {
-                val attrBuilder = AudioAttributes.Builder()
-                AudioAttributes.Builder::class.java
-                    .getMethod("setCapturePreset", Int::class.javaPrimitiveType)
-                    .invoke(attrBuilder, preset)
-                addRule(b, ruleMatchPreset, attrBuilder.build())
-            }
-            if (appUid > 0) {
-                try {
-                    ruleBuilderClass.getMethod("excludeMixRule", Int::class.javaPrimitiveType, Any::class.java)
-                        .invoke(b, ruleMatchUid, appUid)
-                    dlog("INJECTOR excluded app uid=$appUid")
-                } catch (e: Exception) {
-                    dlog("INJECTOR excludeMixRule FAIL ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
-                }
-            }
-        }
-        val rules = mutableListOf("preset" to presetRule)
+        // v4.9 AUDIT: preset-only mix REMOVED. It rerouted EVERY app's
+        // capture (except own UID), violating target-UID-only routing, and
+        // never proved Free Fire capture. Only UID mixes below remain.
+        val rules = mutableListOf<Pair<String, Any>>()
         // Mix 2..n: UID-targeted injector per game (AOSP
         // VirtualAudioSession shape). v4.5 preset-only mix registered
         // fine and PCM flowed, but Free Fire capture was never rerouted
@@ -793,8 +822,11 @@ object InjectorMain {
                 val listener = java.lang.reflect.Proxy.newProxyInstance(
                     listenerClass.classLoader, arrayOf(listenerClass)) { _, method, margs ->
                     if (method.name == "onMixStateUpdate") {
-                        dlog("INJECTOR MIX STATE mix=" + margs?.getOrNull(0) +
-                            " state=" + margs?.getOrNull(1) + " (2=active/capturing)")
+                        val mixObj = margs?.getOrNull(0)
+                        val name = mixes.firstOrNull { it.second === mixObj || it.second == mixObj }?.first
+                            ?: "unknown"
+                        dlog("INJECTOR MIX STATE name=" + name + " state=" + margs?.getOrNull(1) +
+                            " (2=active/capturing, game recording client matched)")
                     }
                     null
                 }
@@ -848,7 +880,7 @@ object InjectorMain {
         val allMixes = rules.map { (name, rule) -> name to buildMix(rule) }
         val result = register(allMixes) ?: run {
             if (allMixes.size > 1) {
-                dlog("INJECTOR multi-mix register failed, falling back to preset mix only")
+                dlog("INJECTOR multi-mix register failed, falling back to first UID mix only")
                 register(listOf(allMixes[0]))
             } else null
         } ?: return emptyList()

@@ -318,8 +318,8 @@ class MainActivity : Activity() {
         brand.addView(portalLabel(this, "SOUND PRO", 9f, neon, bold = true).apply { letterSpacing = 0.42f })
         bar.addView(brand)
         bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
-        val active = PanelState.isEnabled(this) || RootManager.injectEnabled(this)
-        bar.addView(portalLabel(this, if (active) "\u25CF ACTIVE" else "\u25CF READY", 10f,
+        val active = VirtualMicEngine.routeActive
+        bar.addView(portalLabel(this, if (active) "\u25CF ACTIVE" else if (VirtualMicEngine.running) "\u25CF REGISTERED" else "\u25CF READY", 10f,
             if (active) green else amber(), bold = true).apply {
             background = chamfer(if (active) green else neon, 8f)
             setPadding(dp(12), dp(5), dp(12), dp(5))
@@ -953,7 +953,7 @@ class MainActivity : Activity() {
         stats.addView(portalLabel(this, "BATTERY", 8f, muted, bold = true))
         stats.addView(portalTitle(this, if (batt >= 0) "$batt%" else "--", 16f, neon))
         stats.addView(portalLabel(this,
-            if (injectOn) "MIC INJECT ON" else "MIC READY", 8f,
+            when { VirtualMicEngine.routeActive -> "MIC ACTIVE"; VirtualMicEngine.running -> "MIC REGISTERED"; injectOn -> "MIC NOT ACTIVE"; else -> "MIC READY" }, 8f,
             if (injectOn) green else muted, bold = true))
         statusTop.addView(stats)
         statusCard.addView(statusTop)
@@ -1094,8 +1094,7 @@ class MainActivity : Activity() {
                 appendLog("INJECT manual: " + if (turningOn) "turning ON..." else "turning OFF...")
                 Thread {
                     val msg = RootManager.inject(this, turningOn) { line -> appendLog(line) }
-                    appendLog(if (VirtualMicEngine.running) "MIC STATUS: READY"
-                        else "MIC STATUS: NOT READY - problem lines above")
+                    appendLog("MIC STATUS: " + VirtualMicEngine.routeState() + if (VirtualMicEngine.running && !VirtualMicEngine.routeActive) " - waiting game capture" else "")
                     runOnUiThread { statusView?.text = msg; showTab("gaming") }
                 }.start()
             }
@@ -2048,7 +2047,7 @@ class MainActivity : Activity() {
                 appendLog("Virtual mic inject: starting open-source injector route...")
                 val injectResult = RootManager.inject(this, true) { line -> appendLog(line) }
                 injectResult.lineSequence().filter { it.isNotBlank() }.forEach { appendLog(it) }
-                appendLog(if (VirtualMicEngine.running) "MIC STATUS: READY" else "MIC STATUS: NOT READY - see lines above")
+                appendLog("MIC STATUS: " + VirtualMicEngine.routeState())
             } else if (RootManager.injectEnabled(this)) {
                 appendLog("Virtual mic inject: already ON")
             } else {
