@@ -568,9 +568,9 @@ object InjectorMain {
                 try {
                     val input = java.io.DataInputStream(client.getInputStream())
                     val header = ByteArray(2)
-                    val buf = ByteArray(1920)
-                    val micBuf = ShortArray(480)
-                    val outBuf = ByteArray(1920)
+                    val buf = ByteArray(1920) // incoming 48 kHz stereo PCM16, 10 ms
+                    val micBuf = ShortArray(480) // 48 kHz mono mic frame
+                    val outBuf = ByteArray(320) // AudioPolicy injector format: 16 kHz mono PCM16, 10 ms
                     var total = 0L
                     var dropped = 0L
                     var pcmPeak = 0
@@ -595,7 +595,9 @@ object InjectorMain {
                             if (a > clipPeak) clipPeak = a
                         }
                         val bbOut = ByteBuffer.wrap(outBuf).order(ByteOrder.LITTLE_ENDIAN)
-                        for (i in 0 until 480) {
+                        // Android 17 privileged injector mixes reject capture formats above 16 kHz.
+                        // Downsample the already-mixed 48 kHz signal by 3 to 16 kHz mono.
+                        for (i in 0 until 480 step 3) {
                             val mic = if (micGateOpen && i < micN) micBuf[i].toInt() else 0
                             var v = (if (clipPeak > 200) (mic * 0.35f).toInt() else mic) + clipSamples[i].toInt()
                             v = when {
@@ -605,7 +607,7 @@ object InjectorMain {
                             }
                             val s = v.coerceIn(-30000, 30000).toShort()
                             if (kotlin.math.abs(s.toInt()) > pcmPeak) pcmPeak = kotlin.math.abs(s.toInt())
-                            bbOut.putShort(s); bbOut.putShort(s)
+                            bbOut.putShort(s)
                         }
                         var best = 0
                         for (tr in tracks) {
@@ -619,7 +621,7 @@ object InjectorMain {
                             dlog("INJECTOR PCM total=$total dropped=$dropped underruns=" +
                                 tracks.maxOf { it.underrunCount } + " pcmPeak=$pcmPeak" +
                                 " micGate=" + micGateOpen + " daemonMic=" + (daemonMic != null) +
-                                " format=48000Hz/stereo/PCM16 playState=" + track.playState)
+                                " source=48000Hz/stereo -> injector=16000Hz/mono/PCM16 playState=" + track.playState)
                             pcmPeak = 0
                         }
                     }
@@ -818,8 +820,10 @@ object InjectorMain {
         }
 
         val format = AudioFormat.Builder()
-            .setSampleRate(VirtualMicEngine.SAMPLE_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            // Android 17 AudioPolicy privileged capture injector limit is 16 kHz.
+            // Keep the policy mix and its AudioTrack source in matching 16 kHz mono format.
+            .setSampleRate(16000)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .build()
         fun buildMix(rule: Any): Any {
