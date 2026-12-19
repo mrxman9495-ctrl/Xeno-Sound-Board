@@ -48,3 +48,12 @@ per-track underrun max, dropped bytes counted.
 v4.9 changes no system audio configuration file. Inject OFF stops daemon
 (policy unregisters with process death); legacy policy mounts from older
 versions are unmounted + audioserver restarted by rollback.
+
+## MemeMic (XTelegram) check 2026-12-19
+Repo has NO LICENSE file (root listing checked): default all-rights-reserved,
+so NO code was copied. Only public technique facts were used: shell user
+holds MODIFY_AUDIO_ROUTING, UID-targeted AudioPolicy injector, mic recorded
+in the privileged service via voice-call path (AEC/NS), start before game
+mic opens / toggle mic. v4.10 independently implements that shape with the
+existing KernelSU root daemon (uid=0) instead of Shizuku shell: daemon now
+captures VOICE_COMMUNICATION mic + AEC/NS and mixes app clip PCM.

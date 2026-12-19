@@ -314,107 +314,56 @@ object VirtualMicEngine {
     }
 
     private fun startMixer(ctx: Context, log: (String) -> Unit = {}) {
+        // v4.10: mic capture moved INTO the privileged daemon (voice-call
+        // path with AEC/NS, the shell-service shape). App sends clip-only
+        // PCM frames: 'P' + gate byte + 1920 bytes stereo 48k PCM16.
         mixThread = Thread {
-            var rec: AudioRecord? = null
-            try {
-                if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    val minIn = AudioRecord.getMinBufferSize(SAMPLE_RATE,
-                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                    if (minIn > 0) {
-                        rec = AudioRecord(MediaRecorder.AudioSource.UNPROCESSED, SAMPLE_RATE,
-                            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minIn * 2)
-                        try {
-                            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                            val realMic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
-                                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                            } ?: am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
-                                it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
-                            }
-                            if (realMic != null) {
-                                rec.setPreferredDevice(realMic)
-                                log("Mixer: mic device=" + realMic.productName +
-                                    " type=" + realMic.type + " (wired headset preferred)")
-                            } else log("Mixer PROBLEM: no wired/builtin mic device found")
-                        } catch (_: Exception) {}
-                        if (rec.state == AudioRecord.STATE_INITIALIZED) { rec.startRecording(); log("Mixer: real mic capture ON (voice + clip mix, gaming gate)") }
-                        else { log("Mixer PROBLEM: AudioRecord not initialized state=" + rec.state); rec.release(); rec = null }
+            val frame = 480
+            val bytes = ByteArray(2 + frame * 4)
+            var framesSent = 0L
+            var lastStats = System.currentTimeMillis()
+            var peak = 0
+            var gateWasOpen: Boolean? = null
+            log("Mixer: clip-only stream to daemon; daemon captures real mic (voice-communication)")
+            while (running) {
+                val gateOpen = PanelState.isEnabled(ctx) ||
+                    XenoAccessibilityService.gameForeground
+                if (gateOpen != gateWasOpen) {
+                    gateWasOpen = gateOpen
+                    TerminalLog.add(if (gateOpen)
+                        "mic gate OPEN: daemon mic live (voice + clips to game)"
+                    else "mic gate CLOSED: daemon voice muted (clips still inject)")
+                }
+                bytes[0] = 'P'.code.toByte()
+                bytes[1] = if (gateOpen) 1 else 0
+                val bb = ByteBuffer.wrap(bytes, 2, frame * 4).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until frame) {
+                    val clipSample = nextClipSample()
+                    val v = if (clipSample != null) (clipSample * clipVolume * 0.9f).toInt() else 0
+                    val sample = v.coerceIn(-30000, 30000).toShort()
+                    if (kotlin.math.abs(sample.toInt()) > peak) peak = kotlin.math.abs(sample.toInt())
+                    bb.putShort(sample); bb.putShort(sample)
+                }
+                framesSent += frame
+                val now = System.currentTimeMillis()
+                if (now - lastStats >= 5000) {
+                    lastStats = now
+                    TerminalLog.add("mixer: clip PCM frames=$framesSent peak=$peak clipActive=$clipActive gateOpen=$gateOpen")
+                    peak = 0
+                }
+                try {
+                    val o = out ?: throw java.io.IOException("no socket")
+                    o.write(bytes); o.flush()
+                } catch (e: Exception) {
+                    lastError = "injector socket lost: ${e.message}"
+                    TerminalLog.add("Mixer PROBLEM: socket write failed (${e.message}) - reconnecting")
+                    if (!reconnect("mixer write failed")) {
+                        TerminalLog.add("MIC STATUS: NOT READY - reconnect failed, tap clip/INJECT to revive")
+                        running = false
+                        break
                     }
                 }
-                if (rec == null) log("Mixer PROBLEM: mic capture OFF (permission/device) - clips only")
-                val frame = 480 // 10 ms at 48 kHz
-                val micBuf = ShortArray(frame)
-                val bytes = ByteArray(frame * 4) // stereo 16-bit
-                var framesSent = 0L
-                var lastStats = System.currentTimeMillis()
-                var peak = 0
-                var gateWasOpen: Boolean? = null
-                var readErrors = 0
-                while (running) {
-                    // Glip-style gate: capture main mic only during gaming
-                    // (Free Fire foreground via Accessibility, or panel ON).
-                    val gateOpen = PanelState.isEnabled(ctx) ||
-                        XenoAccessibilityService.gameForeground
-                    if (gateOpen != gateWasOpen) {
-                        gateWasOpen = gateOpen
-                        TerminalLog.add(if (gateOpen)
-                            "mic gate OPEN: main mic live (voice + clips to game)"
-                        else "mic gate CLOSED: not gaming, voice muted (clips still inject)")
-                    }
-                    var micN = 0
-                    if (rec != null && gateOpen) {
-                        micN = rec.read(micBuf, 0, frame)
-                        if (micN < 0) {
-                            if (++readErrors <= 3) TerminalLog.add("Mixer PROBLEM: mic read error=$micN")
-                            micN = 0
-                        }
-                    } else if (rec != null) {
-                        // Drain mic so stale audio does not burst on gate open.
-                        rec.read(micBuf, 0, frame)
-                    }
-                    val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                    for (i in 0 until frame) {
-                        var v = if (i < micN) micBuf[i].toInt() else 0
-                        val clipSample = nextClipSample()
-                        // v4.8: log peak was pinned at 32767 (hard clipping).
-                        // Duck mic under clip, clip gain 0.9, soft-limit.
-                        if (clipSample != null) v = (v * 0.35f).toInt() + (clipSample * clipVolume * 0.9f).toInt()
-                        val limited = when {
-                            v > 24000 -> 24000 + (v - 24000) / 4
-                            v < -24000 -> -24000 + (v + 24000) / 4
-                            else -> v
-                        }
-                        val sample = limited.coerceIn(-30000, 30000).toShort()
-                        if (kotlin.math.abs(sample.toInt()) > peak) peak = kotlin.math.abs(sample.toInt())
-                        bb.putShort(sample); bb.putShort(sample) // mono -> stereo
-                    }
-                    framesSent += frame
-                    val now = System.currentTimeMillis()
-                    if (now - lastStats >= 5000) {
-                        lastStats = now
-                        TerminalLog.add("mixer: streaming PCM frames=$framesSent peak=$peak clipActive=$clipActive")
-                        peak = 0
-                    }
-                    try {
-                        val o = out ?: throw java.io.IOException("no socket")
-                        o.write(bytes); o.flush()
-                    } catch (e: Exception) {
-                        lastError = "injector socket lost: ${e.message}"
-                        TerminalLog.add("Mixer PROBLEM: socket write failed (${e.message}) - reconnecting")
-                        if (!reconnect("mixer write failed")) {
-                            TerminalLog.add("MIC STATUS: NOT READY - reconnect failed, tap clip/INJECT to revive")
-                            running = false
-                            break
-                        }
-                    }
-                    if (rec == null) Thread.sleep(10)
-                }
-            } catch (e: Exception) {
-                lastError = "mixer error: ${e.message}"
-            } finally {
-                try { rec?.stop() } catch (_: Exception) {}
-                try { rec?.release() } catch (_: Exception) {}
+                Thread.sleep(10)
             }
         }.apply { isDaemon = true; name = "xeno-vmic-mixer"; start() }
     }
@@ -591,6 +540,7 @@ object InjectorMain {
                 dlog("INJECTOR track[$i] playing state=" + t.playState + " session=" + t.audioSessionId)
             }
             val track = tracks[0]
+            startDaemonMic()
             val server = ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1"))
             dlog("INJECTOR_READY tracks=" + tracks.size + " port=$port")
             // Heartbeat so app can tell daemon alive vs dead.
@@ -616,42 +566,59 @@ object InjectorMain {
                 } catch (_: Exception) {}
                 dlog("INJECTOR client connected")
                 try {
-                    val input = client.getInputStream()
-                    val buf = ByteArray(1920) // 10ms stereo 48k, no burst
+                    val input = java.io.DataInputStream(client.getInputStream())
+                    val header = ByteArray(2)
+                    val buf = ByteArray(1920)
+                    val micBuf = ShortArray(480)
+                    val outBuf = ByteArray(1920)
                     var total = 0L
                     var dropped = 0L
                     var pcmPeak = 0
                     var lastReport = System.currentTimeMillis()
                     while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        if (total == 0L) dlog("INJECTOR first PCM bytes=$n")
-                        total += n
-                        // v4.5: NON_BLOCKING. With no app recording yet the
-                        // injector buffer fills; BLOCKING stalled daemon
-                        // socket reads, app writes backed up and the feed
-                        // died before Free Fire ever captured. Drop stale
-                        // silence instead; fresh audio flows when FF records.
-                        // Write to EVERY injector track (preset mix +
-                        // per-game-UID mixes). NON_BLOCKING so a mix no
-                        // app is capturing can never stall the feed.
+                        try { input.readFully(header) } catch (_: Exception) { break }
+                        if (header[0] != 'P'.code.toByte()) {
+                            dlog("INJECTOR protocol error header=" + header[0]); break
+                        }
+                        micGateOpen = header[1].toInt() != 0
+                        input.readFully(buf)
+                        if (total == 0L) dlog("INJECTOR first clip PCM frame gate=" + micGateOpen)
+                        total += buf.size
+                        // Mix daemon mic (voice-communication + AEC/NS) with clip.
+                        val micN = readDaemonMic(micBuf)
+                        var clipPeak = 0
+                        val bbIn = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+                        val clipSamples = ShortArray(480)
+                        for (i in 0 until 480) {
+                            clipSamples[i] = bbIn.short; bbIn.short
+                            val a = kotlin.math.abs(clipSamples[i].toInt())
+                            if (a > clipPeak) clipPeak = a
+                        }
+                        val bbOut = ByteBuffer.wrap(outBuf).order(ByteOrder.LITTLE_ENDIAN)
+                        for (i in 0 until 480) {
+                            val mic = if (micGateOpen && i < micN) micBuf[i].toInt() else 0
+                            var v = (if (clipPeak > 200) (mic * 0.35f).toInt() else mic) + clipSamples[i].toInt()
+                            v = when {
+                                v > 24000 -> 24000 + (v - 24000) / 4
+                                v < -24000 -> -24000 + (v + 24000) / 4
+                                else -> v
+                            }
+                            val s = v.coerceIn(-30000, 30000).toShort()
+                            if (kotlin.math.abs(s.toInt()) > pcmPeak) pcmPeak = kotlin.math.abs(s.toInt())
+                            bbOut.putShort(s); bbOut.putShort(s)
+                        }
                         var best = 0
-                        for (t in tracks) {
-                            val w = t.write(buf, 0, n, AudioTrack.WRITE_NON_BLOCKING)
+                        for (tr in tracks) {
+                            val w = tr.write(outBuf, 0, outBuf.size, AudioTrack.WRITE_NON_BLOCKING)
                             if (w > best) best = w
                         }
-                        if (best < n) dropped += (n - best.coerceAtLeast(0))
-                        var i = 0
-                        while (i + 1 < n) {
-                            val s = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toShort().toInt()
-                            if (kotlin.math.abs(s) > pcmPeak) pcmPeak = kotlin.math.abs(s)
-                            i += 2
-                        }
+                        if (best < outBuf.size) dropped += (outBuf.size - best.coerceAtLeast(0))
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 5000) {
                             lastReport = now
                             dlog("INJECTOR PCM total=$total dropped=$dropped underruns=" +
                                 tracks.maxOf { it.underrunCount } + " pcmPeak=$pcmPeak" +
+                                " micGate=" + micGateOpen + " daemonMic=" + (daemonMic != null) +
                                 " format=48000Hz/stereo/PCM16 playState=" + track.playState)
                             pcmPeak = 0
                         }
@@ -669,6 +636,80 @@ object InjectorMain {
             dlog("INJECTOR FATAL ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace(); System.out.flush()
         }
+    }
+
+
+    @Volatile private var micGateOpen = false
+    @Volatile private var daemonMic: AudioRecord? = null
+    private val micRing = java.util.concurrent.ArrayBlockingQueue<ShortArray>(50)
+
+    private fun startDaemonMic() {
+        Thread {
+            try {
+                val minIn = AudioRecord.getMinBufferSize(48000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if (minIn <= 0) { dlog("INJECTOR daemon mic PROBLEM minBuffer=$minIn"); return@Thread }
+                // Voice-call path: AEC + noise suppression from HAL.
+                val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, 48000,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minIn * 2)
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    dlog("INJECTOR daemon mic PROBLEM not initialized state=" + rec.state)
+                    rec.release(); return@Thread
+                }
+                try {
+                    val am = Class.forName("android.app.ActivityThread")
+                        .getMethod("systemMain").invoke(null)
+                    val sysCtx = Class.forName("android.app.ActivityThread")
+                        .getMethod("getSystemContext").invoke(am) as? Context
+                    val audioMgr = sysCtx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val wired = audioMgr?.getDevices(AudioManager.GET_DEVICES_INPUTS)?.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    }
+                    if (wired != null) {
+                        rec.setPreferredDevice(wired)
+                        dlog("INJECTOR daemon mic device=" + wired.productName + " type=" + wired.type)
+                    }
+                    val perm = sysCtx?.checkPermission("android.permission.MODIFY_AUDIO_ROUTING",
+                        android.os.Process.myPid(), android.os.Process.myUid())
+                    dlog("INJECTOR daemon MODIFY_AUDIO_ROUTING check=" + perm + " (0=granted)")
+                } catch (e: Exception) {
+                    dlog("INJECTOR daemon mic device/perm check FAIL ${e.message}")
+                }
+                try {
+                    if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                        android.media.audiofx.AcousticEchoCanceler.create(rec.audioSessionId)?.enabled = true
+                        dlog("INJECTOR AEC enabled")
+                    } else dlog("INJECTOR AEC unavailable on this device")
+                    if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                        android.media.audiofx.NoiseSuppressor.create(rec.audioSessionId)?.enabled = true
+                        dlog("INJECTOR NS enabled")
+                    }
+                } catch (e: Exception) { dlog("INJECTOR AEC/NS FAIL ${e.message}") }
+                rec.startRecording()
+                daemonMic = rec
+                dlog("INJECTOR daemon mic ON source=VOICE_COMMUNICATION 48000Hz mono")
+                val buf = ShortArray(480)
+                while (true) {
+                    val n = rec.read(buf, 0, 480)
+                    if (n > 0) {
+                        val copy = buf.copyOf(n)
+                        if (!micRing.offer(copy)) { micRing.poll(); micRing.offer(copy) }
+                    } else if (n < 0) {
+                        dlog("INJECTOR daemon mic read error=$n"); Thread.sleep(100)
+                    }
+                }
+            } catch (e: Exception) {
+                dlog("INJECTOR daemon mic FATAL ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }.apply { isDaemon = true; name = "xeno-daemon-mic"; start() }
+    }
+
+    private fun readDaemonMic(out: ShortArray): Int {
+        val chunk = micRing.poll() ?: return 0
+        val n = minOf(chunk.size, out.size)
+        System.arraycopy(chunk, 0, out, 0, n)
+        return n
     }
 
     private fun createInjectorTracks(appUid: Int, targetUids: List<Int>): List<AudioTrack> {

@@ -11,8 +11,8 @@ android {
         applicationId 'com.xeno.soundboard'
         minSdk 29
         targetSdk 34
-        versionCode 25
-        versionName '4.9'
+        versionCode 26
+        versionName '4.10'
     }
 
     buildTypes {
