@@ -59,6 +59,7 @@ object VirtualMicEngine {
     @Volatile private var lastDaemonSeen = 0L
     private val startLock = Any()
     @Volatile private var clipVolume = 1f
+    @Volatile private var clipGeneration = 0
 
     private fun su(command: String, timeoutSec: Long = 15): Pair<Int, String> {
         return try {
@@ -254,13 +255,13 @@ object VirtualMicEngine {
             // cut off before the recording section, so the log never
             // showed who is actually capturing (preset/uid/device).
             // Pull ONLY recording-client lines + dynamic mix state.
-            val rec = su("dumpsys audio 2>/dev/null | grep -iE 'AudioRecordingConfiguration|RecordMonitorClient' | head -20").second
-            val mixes = su("dumpsys media.audio_policy 2>/dev/null | grep -iE 'mix|inject|loopback|remote_submix' | head -25").second
+            val rec = su("dumpsys audio 2>/dev/null | grep -iE 'AudioRecordingConfiguration|RecordMonitorClient|recording|record client|input device|source:' | head -20").second
+            val mixes = su("dumpsys media.audio_policy 2>/dev/null | grep -iE 'Audio Policy Mix|mix type|mix role|Route Flags|Criterion|mix state|inject' | head -40").second
             TerminalLog.add("DIAG $tag recording clients:")
             rec.lineSequence().filter { it.isNotBlank() }.take(20)
                 .forEach { TerminalLog.add("  diag-rec: " + it.trim().take(200)) }
             if (rec.isBlank()) TerminalLog.add("  diag-rec: (no recording client visible - game mic may be OFF)")
-            mixes.lineSequence().filter { it.isNotBlank() }.take(25)
+            mixes.lineSequence().filter { it.isNotBlank() }.take(40)
                 .forEach { TerminalLog.add("  diag-mix: " + it.trim().take(200)) }
             if (mixes.isBlank()) TerminalLog.add("  diag-mix: (audio_policy dump empty/blocked)")
         }.apply { isDaemon = true; start() }
@@ -341,8 +342,15 @@ object VirtualMicEngine {
                     for (i in 0 until frame) {
                         var v = if (i < micN) micBuf[i].toInt() else 0
                         val clipSample = nextClipSample()
-                        if (clipSample != null) v += (clipSample * clipVolume * 1.4f).toInt() // v4.6 clip gain so voice-chat processing does not bury it
-                        val sample = v.coerceIn(-32768, 32767).toShort()
+                        // v4.8: log peak was pinned at 32767 (hard clipping).
+                        // Duck mic under clip, clip gain 0.9, soft-limit.
+                        if (clipSample != null) v = (v * 0.35f).toInt() + (clipSample * clipVolume * 0.9f).toInt()
+                        val limited = when {
+                            v > 24000 -> 24000 + (v - 24000) / 4
+                            v < -24000 -> -24000 + (v + 24000) / 4
+                            else -> v
+                        }
+                        val sample = limited.coerceIn(-30000, 30000).toShort()
                         if (kotlin.math.abs(sample.toInt()) > peak) peak = kotlin.math.abs(sample.toInt())
                         bb.putShort(sample); bb.putShort(sample) // mono -> stereo
                     }
@@ -401,10 +409,11 @@ object VirtualMicEngine {
         TerminalLog.add("clip -> virtual mic: " + path.substringAfterLast('/') + " vol=$volume running=$running gateOpen=" +
             (XenoAccessibilityService.gameForeground))
         stopClip()
+        val gen = ++clipGeneration
         clipVolume = volume.coerceIn(0f, 1.5f)
         clipActive = true
         Thread {
-            try { decodeToQueue(path) } catch (_: Exception) {
+            try { decodeToQueue(path, gen) } catch (_: Exception) {
                 if (clipQueue.isEmpty()) {
                     clipActive = false
                     try { onClipFinished?.invoke() } catch (_: Exception) {}
@@ -413,7 +422,7 @@ object VirtualMicEngine {
         }.apply { isDaemon = true; start() }
     }
 
-    private fun decodeToQueue(path: String) {
+    private fun decodeToQueue(path: String, gen: Int) {
         val extractor = MediaExtractor()
         extractor.setDataSource(path)
         var trackIndex = -1
@@ -438,7 +447,7 @@ object VirtualMicEngine {
         var inputDone = false
         var outputDone = false
         var pending = ShortArray(0)
-        while (!outputDone && running) {
+        while (!outputDone && running && gen == clipGeneration) {
             if (!inputDone) {
                 val inIdx = codec.dequeueInputBuffer(10000)
                 if (inIdx >= 0) {
@@ -477,7 +486,7 @@ object VirtualMicEngine {
                         resampled[i] = (mono[idx] + (mono[next] - mono[idx]) * frac).toInt().toShort()
                     }
                     pending = if (pending.isEmpty()) resampled else pending + resampled
-                    while (pending.size >= 4800) {
+                    while (pending.size >= 4800 && gen == clipGeneration) {
                         clipQueue.add(pending.copyOfRange(0, 4800))
                         pending = pending.copyOfRange(4800, pending.size)
                     }
@@ -486,7 +495,7 @@ object VirtualMicEngine {
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
             }
         }
-        if (pending.isNotEmpty()) clipQueue.add(pending)
+        if (pending.isNotEmpty() && gen == clipGeneration) clipQueue.add(pending)
         TerminalLog.add("clip PCM queued chunks=" + clipQueue.size + " running=$running")
         try { codec.stop() } catch (_: Exception) {}
         codec.release(); extractor.release()
@@ -623,10 +632,45 @@ object InjectorMain {
 
         fun buildRule(configure: (Any) -> Unit): Any {
             val b = ruleBuilderClass.getDeclaredConstructor().newInstance()
-            ruleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
-                .invoke(b, mixRoleInjector)
+            // v4.8 ROOT CAUSE: RULE_MATCH_UID alone defaults to
+            // MIX_TYPE_PLAYERS in AOSP, so the per-game-UID mix was a
+            // PLAYBACK mix and never rerouted Free Fire capture; real
+            // mic passed through untouched (voice heard, clip not).
+            // Force RECORDERS type + injector role, and allow voice-
+            // communication capture (FF records VOICE_COMMUNICATION;
+            // without this flag the mix cannot match that capture).
+            try {
+                val mixTypeRecorders = try { mixClass.getField("MIX_TYPE_RECORDERS").getInt(null) } catch (_: Exception) { 2 }
+                ruleBuilderClass.getMethod("setTargetMixType", Int::class.javaPrimitiveType)
+                    .invoke(b, mixTypeRecorders)
+                dlog("INJECTOR rule targetMixType=RECORDERS($mixTypeRecorders)")
+            } catch (e: Exception) {
+                dlog("INJECTOR setTargetMixType unavailable: ${e.cause?.message ?: e.message}")
+            }
+            try {
+                ruleBuilderClass.getMethod("setTargetMixRole", Int::class.javaPrimitiveType)
+                    .invoke(b, mixRoleInjector)
+            } catch (e: Exception) {
+                dlog("INJECTOR setTargetMixRole unavailable: ${e.cause?.message ?: e.message}")
+            }
+            try {
+                ruleBuilderClass.getMethod("voiceCommunicationCaptureAllowed", Boolean::class.javaPrimitiveType)
+                    .invoke(b, true)
+                dlog("INJECTOR voiceCommunicationCaptureAllowed=true")
+            } catch (e: Exception) {
+                dlog("INJECTOR voiceCommunicationCaptureAllowed unavailable: ${e.cause?.message ?: e.message}")
+            }
+            try {
+                ruleBuilderClass.getMethod("allowPrivilegedPlaybackCapture", Boolean::class.javaPrimitiveType)
+                    .invoke(b, true)
+            } catch (_: Exception) {}
             configure(b)
-            return ruleBuilderClass.getMethod("build").invoke(b)
+            val rule = ruleBuilderClass.getMethod("build").invoke(b)
+            try {
+                ruleClass.getMethod("setVoiceCommunicationCaptureAllowed", Boolean::class.javaPrimitiveType)
+                    .invoke(rule, true)
+            } catch (_: Exception) {}
+            return rule
         }
         fun addRule(b: Any, rule: Int, value: Any) {
             ruleBuilderClass.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
@@ -673,6 +717,33 @@ object InjectorMain {
                 rules.add("uid=$uid" to buildRule { b -> addRule(b, ruleMatchUid, uid) })
             } catch (e: Exception) {
                 dlog("INJECTOR uid rule FAIL uid=$uid ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
+            }
+        }
+
+        // v4.8: combined UID+preset mixes too (AND match): game capture
+        // with any listed preset must reroute, even if UID-only or
+        // preset-only matching is ignored by Samsung policy.
+        for (uid in targetUids) {
+            try {
+                rules.add("uid+preset=$uid" to buildRule { b ->
+                    addRule(b, ruleMatchUid, uid)
+                    val presets = intArrayOf(
+                        MediaRecorder.AudioSource.DEFAULT,
+                        MediaRecorder.AudioSource.MIC,
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        MediaRecorder.AudioSource.UNPROCESSED,
+                    )
+                    for (preset in presets) {
+                        val attrBuilder = AudioAttributes.Builder()
+                        AudioAttributes.Builder::class.java
+                            .getMethod("setCapturePreset", Int::class.javaPrimitiveType)
+                            .invoke(attrBuilder, preset)
+                        addRule(b, ruleMatchPreset, attrBuilder.build())
+                    }
+                })
+            } catch (e: Exception) {
+                dlog("INJECTOR uid+preset rule FAIL uid=$uid ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}")
             }
         }
 
