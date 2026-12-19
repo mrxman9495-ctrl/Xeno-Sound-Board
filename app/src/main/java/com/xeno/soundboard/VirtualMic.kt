@@ -148,10 +148,13 @@ object VirtualMicEngine {
                         else { rec.release(); rec = null }
                     }
                 }
-                val frame = 480 // 10 ms at 48 kHz
+                // Capture/mix at 48 kHz, then convert each 10 ms frame to
+                // 16 kHz mono because Android privileged injector AudioMix
+                // rejects 48 kHz on some Samsung/Android builds.
+                val frame = 480
                 val micBuf = ShortArray(frame)
                 val mixBuf = ShortArray(frame)
-                val bytes = ByteArray(frame * 2)
+                val bytes16k = ByteArray(160 * 2)
                 while (running) {
                     var micN = 0
                     if (rec != null) {
@@ -164,10 +167,17 @@ object VirtualMicEngine {
                         if (clipSample != null) v += (clipSample * clipVolume).toInt()
                         mixBuf[i] = v.coerceIn(-32768, 32767).toShort()
                     }
-                    val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                    for (s in mixBuf) bb.putShort(s)
+                    // Average each group of 3 samples (48k -> 16k) to reduce
+                    // aliasing compared with simply dropping two samples.
+                    val bb = ByteBuffer.wrap(bytes16k).order(ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until 160) {
+                        val sum = mixBuf[i * 3].toInt() +
+                            mixBuf[i * 3 + 1].toInt() +
+                            mixBuf[i * 3 + 2].toInt()
+                        bb.putShort((sum / 3).coerceIn(-32768, 32767).toShort())
+                    }
                     try {
-                        out?.write(bytes); out?.flush()
+                        out?.write(bytes16k); out?.flush()
                     } catch (e: Exception) {
                         lastError = "injector socket lost: ${e.message}"
                         running = false
@@ -401,7 +411,7 @@ object InjectorMain {
         val rule = ruleBuilderClass.getMethod("build").invoke(ruleBuilder)
 
         val format = AudioFormat.Builder()
-            .setSampleRate(VirtualMicEngine.SAMPLE_RATE)
+            .setSampleRate(16000)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .build()
