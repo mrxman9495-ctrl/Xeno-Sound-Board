@@ -350,12 +350,39 @@ object InjectorMain {
                 System.out.flush()
                 try {
                     val input = client.getInputStream()
-                    val buf = ByteArray(9600)
+                    // App sends fixed 10 ms PCM frames: 16 kHz, mono, 16-bit = 320 bytes.
+                    // TCP reads are arbitrary-sized; never write a partial PCM frame to AudioTrack.
+                    val frame = ByteArray(320)
                     while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
+                        var offset = 0
+                        while (offset < frame.size) {
+                            val n = input.read(frame, offset, frame.size - offset)
+                            if (n < 0) break
+                            offset += n
+                        }
+                        if (offset == 0) break
+                        if (offset != frame.size) {
+                            println("INJECTOR partial PCM frame: " + offset + "/" + frame.size + "; dropping truncated tail")
+                            System.out.flush()
+                            break
+                        }
                         for (t in tracks) {
-                            try { t.write(buf, 0, n, AudioTrack.WRITE_NON_BLOCKING) } catch (_: Exception) {}
+                            var written = 0
+                            while (written < frame.size) {
+                                val n = try {
+                                    t.write(frame, written, frame.size - written, AudioTrack.WRITE_BLOCKING)
+                                } catch (e: Exception) {
+                                    println("INJECTOR AudioTrack write failed: " + e.javaClass.simpleName + ": " + e.message)
+                                    System.out.flush()
+                                    -1
+                                }
+                                if (n <= 0) {
+                                    println("INJECTOR AudioTrack write returned " + n + "; stopping this frame")
+                                    System.out.flush()
+                                    break
+                                }
+                                written += n
+                            }
                         }
                     }
                 } catch (_: Exception) {
