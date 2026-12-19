@@ -261,6 +261,29 @@ class OverlayPanel(private val ctx: Context, private val onCloseRequest: () -> U
             })
         })
         footer.addView(Button(ctx).apply {
+            text = if (RootManager.injectEnabled(ctx) || VirtualMicEngine.running) "INJECT ON" else "INJECT OFF"
+            isAllCaps = false; textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            background = ChamferDrawable(ctx.resources.displayMetrics.density,
+                0xE61C0B06.toInt(), 0xE6080303.toInt(), neon, 8f, glow = false)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)
+            ).apply { setMargins(dp(4), 0, dp(4), 0) }
+            setOnClickListener {
+                val enable = !(RootManager.injectEnabled(ctx) || VirtualMicEngine.running)
+                isEnabled = false
+                text = if (enable) "STARTING..." else "STOPPING..."
+                Thread {
+                    val result = RootManager.inject(ctx, enable) { line -> android.util.Log.i("XENO_INJECT", line) }
+                    post {
+                        isEnabled = true
+                        text = if (VirtualMicEngine.running || RootManager.injectEnabled(ctx)) "INJECT ON" else "INJECT OFF"
+                        android.widget.Toast.makeText(ctx, result, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }.start()
+            }
+        })
+        footer.addView(Button(ctx).apply {
             text = "STOP ALL"; isAllCaps = false; textSize = 12f
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
             background = SlantButtonDrawable(ctx.resources.displayMetrics.density,
